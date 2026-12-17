@@ -1,0 +1,53 @@
+# Example contract only: actual Dockerfile and app must be implemented first.
+# Prepare DATA_DIR with PUID/PGID write permission; novels/custom read permission.
+# Local access through host loopback. Use HTTPS reverse proxy for public service.
+name: novel-reader
+services:
+  novel-reader:
+    build: .
+    # Release: use pinned published image instead of build (registry/name TBD).
+    restart: unless-stopped
+    init: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file:
+      - .env
+    ports:
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:-./data}
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NOVELS_DIR:-./novels}
+        target: /novels
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CUSTOM_DIR:-./custom}
+        target: /custom
+        read_only: true
+        bind: {create_host_path: false}
+    # Optional bootstrap secret mount: explicitly configure secret file and permissions.
+    # Keep file readable by app UID/GID, not world-readable. Remove after initialization.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 30s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+# For a containerized reverse proxy, remove ports and attach only to a suitable
+# private network. Configure PUBLIC_ORIGIN and trusted proxy address explicitly.
+# Health endpoint must support loopback health check without granting app access.

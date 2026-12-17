@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  {% include "web-app-head.html" %}
+  <title>로그인 · YEOBAEK</title>
+  <link rel="stylesheet" href="/static/base.css">
+  <script type="module" src="/static/login.js"></script>
+</head>
+<body class="login-body">
+  <main class="login-panel">
+    <a class="brand" href="/login"><img class="brand-icon" src="/static/icons/yeobaek-192.png" width="40" height="40" alt="">YEOBAEK</a>
+    <h1 id="heading">내 서재에 오신 것을 환영합니다</h1>
+    <div id="auth-root" aria-busy="true"></div>
+    <noscript>YEOBAEK을 사용하려면 JavaScript를 활성화해 주세요.</noscript>
+  </main>
+  <p id="app-status" class="global-status" role="status" hidden></p>
+</body>
+</html>

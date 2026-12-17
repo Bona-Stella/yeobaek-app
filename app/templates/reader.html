@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  {% include "web-app-head.html" %}
+  <title>YEOBAEK</title>
+  <link rel="stylesheet" href="/static/base.css">
+  <link rel="stylesheet" href="/static/reader.css">
+  <link rel="stylesheet" href="/api/v1/custom/custom.css">
+  <script type="module" src="/static/main.js"></script>
+</head>
+<body>
+  <div id="app"><p class="reader-message muted" role="status">YEOBAEK을 불러오는 중입니다.</p></div>
+  <p id="app-status" class="global-status" role="status" hidden></p>
+  <noscript>YEOBAEK을 사용하려면 JavaScript를 활성화해 주세요.</noscript>
+</body>
+</html>
