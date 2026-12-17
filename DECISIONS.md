@@ -12,4 +12,4 @@
 ## 보호된 main의 GHCR 이미지 게시
 
 - 기존 필수 검사인 `Reader checks / test`를 유지하고, 보호된 main에서만 검사 완료 이미지의 게시 작업을 시작합니다. 빌드 작업과 게시 작업은 SHA-256으로 확인한 이미지 아카이브를 전달하며 저장소 패키지 쓰기 권한은 게시 작업에만 부여합니다.
-- 기존 Debian 이미지에서 발견된 High·Critical 취약점 때문에 Python 3.13의 Alpine 이미지로 변경합니다. SQLite 패치와 빌드용 setuptools를 고정하고, 기존 해시로 검증한 watchdog 소스를 빌드합니다. pip 및 setuptools는 앱 실행에 필요하지 않아 이미지의 런타임 파일에서 제거합니다. OPS-01·OPS-02, T-O01·T-O02·T-O03에 해당합니다.
+- 기존 Debian 이미지에서 발견된 High·Critical 취약점 때문에 Python 3.13의 Alpine 이미지로 변경합니다. 고정한 Alpine 릴리스의 서명된 저장소에서 SQLite를 갱신합니다. 아키텍처별 Alpine 미러의 패치 반영 시점이 다를 수 있으며, 게시 대상 AMD64에는 Trivy 통과를 요구합니다. 빌드용 setuptools를 고정하고, 기존 해시로 검증한 watchdog 소스를 빌드합니다. pip 및 setuptools는 앱 실행에 필요하지 않아 이미지의 런타임 파일에서 제거합니다. OPS-01·OPS-02, T-O01·T-O02·T-O03에 해당합니다.

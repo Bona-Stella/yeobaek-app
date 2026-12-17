@@ -3,7 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 READER_REQUIRE_NON_ROOT=1
 WORKDIR /srv/reader
 COPY requirements.txt .
 # watchdog has no musllinux wheel; build its hash-locked source with pinned setuptools.
-RUN apk add --no-cache 'sqlite-libs=3.54.1-r1' \
+RUN apk upgrade --no-cache sqlite-libs \
     && printf '%s\n' 'setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2' > /tmp/build.txt \
     && pip install --no-cache-dir --require-hashes --no-deps -r /tmp/build.txt \
     && pip install --no-cache-dir --require-hashes --no-deps --no-build-isolation \
