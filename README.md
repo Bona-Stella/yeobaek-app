@@ -1,4 +1,4 @@
-# Novel Reader
+# YEOBAEK
 
 개인 소장 TXT 소설을 읽는 셀프 호스팅 웹 뷰어입니다. 폴더별로 작품과 회차를 정리하고, 폰에서는 회차별 세로 스크롤, 태블릿과 PC에서는 한 페이지 또는 두 페이지 펼침으로 읽을 수 있습니다. 계정별 읽기 위치와 설정은 SQLite에 저장됩니다. TXT 원본은 읽기 전용으로 마운트합니다.
 
@@ -97,4 +97,4 @@ RUN_BROWSER_TESTS=1 pytest -q
 PYTHONPATH=. python tests/compose_smoke.py
 ```
 
-버전은 0.1.0입니다. 공개 운영 전 실제 HTTPS와 대상 실기기에서 검증이 필요합니다. 소스 공개 라이선스와 배포 이름은 배포 시 확정합니다. [의존성 라이선스 확인 범위](docs/dependencies.md)
+버전은 0.2.0이며 정식 출시 전 사용 버전입니다. 보호된 main의 검증을 통과한 Linux AMD64 이미지는 GHCR에 게시합니다. [CI와 이미지 게시](docs/image-publication.md)를 참고하세요. 공개 운영 전 실제 HTTPS와 대상 실기기에서 검증이 필요합니다. 소스 공개 라이선스와 배포 이름은 배포 시 확정합니다. [의존성 라이선스 확인 범위](docs/dependencies.md)

@@ -1,13 +1,25 @@
 name: Reader checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           cache: pip
@@ -20,3 +32,112 @@ jobs:
           RUN_BROWSER_TESTS: '1'
       - run: pip-audit -r requirements.txt --require-hashes --disable-pip
       - run: PYTHONPATH=. python tests/compose_smoke.py
+
+  build-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    env:
+      IMAGE: ghcr.io/bona-stella/yeobaek-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and inspect the Linux AMD64 image
+        id: build
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          git archive "$GITHUB_SHA" Dockerfile .dockerignore requirements.txt app |
+            docker build --platform linux/amd64 \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$version" \
+              --tag "$IMAGE:sha-$GITHUB_SHA" -
+          mkdir image-artifact
+          docker save "$IMAGE:sha-$GITHUB_SHA" -o image-artifact/image.tar
+          python3 .github/scripts/check-image.py image-artifact/image.tar
+          (cd image-artifact && sha256sum image.tar > image.sha256)
+      - name: Scan image for vulnerabilities and secrets
+        run: |
+          trivy_version=0.77.0
+          trivy_asset="trivy_${trivy_version}_Linux-64bit.tar.gz"
+          scan_dir=$(mktemp -d)
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/aquasecurity/trivy/releases/download/v$trivy_version/$trivy_asset" \
+            --output "$scan_dir/$trivy_asset"
+          printf 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  %s\n' \
+            "$scan_dir/$trivy_asset" | sha256sum --check -
+          tar -xzf "$scan_dir/$trivy_asset" -C "$scan_dir" trivy
+          "$scan_dir/trivy" image --input image-artifact/image.tar --scanners vuln,secret \
+            --format json --output "$scan_dir/findings.json" --no-progress
+          python3 - "$scan_dir/findings.json" <<'PY_SCAN'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding='utf-8') as report:
+              results = json.load(report)['Results']
+          vulnerabilities = [
+              item for result in results for item in result.get('Vulnerabilities', [])
+              if item['Severity'] in {'HIGH', 'CRITICAL'}
+          ]
+          secrets = sum(len(result.get('Secrets', [])) for result in results)
+          for item in vulnerabilities:
+              print(item['Severity'], item['VulnerabilityID'], item['PkgName'], item['InstalledVersion'])
+          print(f'High/Critical vulnerabilities: {len(vulnerabilities)}. Secret findings: {secrets}.')
+          if vulnerabilities or secrets:
+              raise SystemExit(1)
+          PY_SCAN
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: amd64-image-${{ github.sha }}
+          path: image-artifact/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: [test, build-image]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/bona-stella/yeobaek-app
+      VERSION: ${{ needs.build-image.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: amd64-image-${{ github.sha }}
+          path: image-artifact
+      - name: Load the checked image and publish both tags
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          (cd image-artifact && sha256sum --check image.sha256)
+          docker load --input image-artifact/image.tar
+          commit_tag="$IMAGE:sha-$GITHUB_SHA"
+          version_tag="$IMAGE:v$VERSION"
+          docker tag "$commit_tag" "$version_tag"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+
+          push_and_read_digest() {
+            docker push "$1" | tee "$2" >&2 || return 1
+            awk '/digest: sha256:/ {print $3}' "$2"
+          }
+
+          commit_digest=$(push_and_read_digest "$commit_tag" "$RUNNER_TEMP/sha-push.log")
+          version_digest=$(push_and_read_digest "$version_tag" "$RUNNER_TEMP/version-push.log")
+          [[ "$commit_digest" =~ ^sha256:[a-f0-9]{64}$ && "$commit_digest" == "$version_digest" ]]
+          {
+            printf '### Published Linux AMD64 image\n\n'
+            printf -- '- Version tag: `%s`\n' "$version_tag"
+            printf -- '- Commit tag: `%s`\n' "$commit_tag"
+            printf -- '- Deployable image: `%s@%s`\n' "$IMAGE" "$commit_digest"
+            printf -- '- Source: [%s](%s/%s/commit/%s)\n' \
+              "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
