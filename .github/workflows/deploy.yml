@@ -37,6 +37,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       id-token: write
+    env:
+      TAILNET_UNIT: yeobaek-cd-tailscaled.service
     steps:
       - name: Validate the requested operation
         id: request
@@ -66,14 +68,47 @@ jobs:
 
       - name: Join Tailnet with a temporary node
         id: tailnet
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
-          audience: ${{ vars.TS_OIDC_AUDIENCE }}
-          tags: tag:ci-yeobaek
-          hostname: yeobaek-cd-${{ github.run_id }}-${{ github.run_attempt }}
-          args: --accept-dns=false --accept-routes=false
-          use-cache: 'false'
+        env:
+          TS_CLIENT_ID: ${{ vars.TS_OIDC_CLIENT_ID }}
+          TS_AUDIENCE: ${{ vars.TS_OIDC_AUDIENCE }}
+        run: |
+          # The GitHub Action adds --accept-routes itself. Use the verified CLI directly.
+          umask 077
+          tailnet_dir="$RUNNER_TEMP/yeobaek-tailnet"
+          mkdir "$tailnet_dir"
+          package=tailscale_1.104.4_amd64
+          archive="$tailnet_dir/$package.tgz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            "https://pkgs.tailscale.com/stable/$package.tgz" --output "$archive"
+          printf '624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9  %s\n' "$archive" |
+            sha256sum --check
+          tar -xzf "$archive" -C "$tailnet_dir" --strip-components=1 "$package/tailscale" "$package/tailscaled"
+
+          socket="$tailnet_dir/tailscaled.sock"
+          tailscale=(sudo -n "$tailnet_dir/tailscale" --socket="$socket")
+          sudo -n systemd-run --quiet --collect --unit="$TAILNET_UNIT" \
+            --property=Type=exec --property=TimeoutStopSec=20s \
+            "$tailnet_dir/tailscaled" --state=mem: --socket="$socket"
+          deadline=$((SECONDS + 15))
+          until "${tailscale[@]}" status --json 2>/dev/null | jq -e '.BackendState == "NeedsLogin"' >/dev/null; do
+            if (( SECONDS >= deadline )); then
+              echo '::error::Temporary tailscaled did not become ready'
+              exit 1
+            fi
+            sleep 0.5
+          done
+
+          token_file="$tailnet_dir/id-token"
+          trap 'rm -f -- "$token_file"' EXIT
+          curl --fail --silent --show-error --max-time 20 \
+            --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --get --data-urlencode "audience=$TS_AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL" |
+            jq -er '.value | strings | select(length > 0)' > "$token_file"
+          "${tailscale[@]}" up \
+            --hostname="yeobaek-cd-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --advertise-tags=tag:ci-yeobaek --accept-dns=false --accept-routes=false \
+            --client-id="$TS_CLIENT_ID?preauthorized=true&ephemeral=true" \
+            --id-token="file:$token_file" --timeout=2m
 
       - name: Call the restricted SSH worker
         env:
@@ -127,9 +162,29 @@ jobs:
             [[ "$rc" == 0 && "$state" == APPLIED ]]
           fi
 
-      - name: Log out and verify the temporary connection closed
-        if: ${{ always() && steps.tailnet.outcome == 'success' }}
+      - name: Log out and stop the temporary Tailnet node
+        if: ${{ always() && steps.tailnet.outcome != 'skipped' }}
+        env:
+          TAILNET_OUTCOME: ${{ steps.tailnet.outcome }}
         run: |
-          sudo -n tailscale logout
-          tailscale status --json | jq -e '.BackendState == "NeedsLogin" or .BackendState == "NoState"' >/dev/null
-          printf 'Temporary Tailnet connection logged out\n'
+          tailnet_dir="$RUNNER_TEMP/yeobaek-tailnet"
+          socket="$tailnet_dir/tailscaled.sock"
+          cleanup_rc=0
+          if [[ -S "$socket" ]]; then
+            tailscale=(sudo -n timeout 20s "$tailnet_dir/tailscale" --socket="$socket")
+            if "${tailscale[@]}" logout &&
+              "${tailscale[@]}" status --json | jq -e '.BackendState == "NeedsLogin" or .BackendState == "NoState"' >/dev/null; then
+              printf 'Temporary Tailnet connection logged out\n'
+            else
+              echo '::error::Could not verify Tailnet logout'
+              cleanup_rc=1
+            fi
+          elif [[ "$TAILNET_OUTCOME" == success ]]; then
+            echo '::error::Tailnet socket missing before logout verification'
+            cleanup_rc=1
+          fi
+          unit_state=$(systemctl show --property=LoadState --value "$TAILNET_UNIT") || cleanup_rc=1
+          if [[ "$unit_state" == loaded ]]; then
+            sudo -n systemctl stop "$TAILNET_UNIT" || cleanup_rc=1
+          fi
+          exit "$cleanup_rc"
