@@ -2,6 +2,7 @@ import os
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.cookies import SimpleCookie
 
 import pyotp
 import pytest
@@ -503,6 +504,45 @@ def test_expiry_and_payload_policy(config):
             reader.post("/api/v1/auth/totp/enroll/start", headers=headers(challenge.json())).status_code
             == 401
         )
+
+
+def test_production_session_lasts_ninety_days_of_inactivity_across_restart(paths, auth_clock):
+    lifetime = 7_776_000
+    options = paths | {
+        "PUBLIC_ORIGIN": ORIGIN,
+        "SCAN_ON_STARTUP": "false",
+        "WATCH_LIBRARY": "false",
+        "SESSION_LIFETIME": str(lifetime),
+        "SESSION_IDLE_TIMEOUT": str(lifetime),
+    }
+    start = auth_clock.now
+    app = create_app(Config(options))
+    with TestClient(app, base_url=ORIGIN) as client:
+        create_user(app.state.db, "reader", PASSWORD, "reader")
+        challenge = login(client)
+        setup = client.post("/api/v1/auth/totp/enroll/start", headers=headers(challenge.json()))
+        response = client.post(
+            "/api/v1/auth/totp/enroll/confirm",
+            headers=headers(challenge.json()),
+            json={"code": pyotp.TOTP(setup.json()["secret"]).at(start)},
+        )
+        assert response.status_code == 200
+        session_header = next(
+            value for value in response.headers.get_list("set-cookie") if value.startswith("__Host-nr_session=")
+        )
+        cookie = SimpleCookie(session_header)["__Host-nr_session"]
+        assert cookie["max-age"] == str(lifetime)
+        assert cookie["secure"] and cookie["httponly"] and cookie["path"] == "/"
+        with app.state.db.read() as conn:
+            session = conn.execute("SELECT expires, last_seen FROM sessions").fetchone()
+            assert tuple(session) == (start + lifetime, start)
+
+    restarted = create_app(Config(options))
+    with TestClient(restarted, base_url=ORIGIN, cookies={cookie.key: cookie.value}) as client:
+        auth_clock.now = start + lifetime - 1
+        assert client.get("/api/v1/me").status_code == 200
+        auth_clock.now = start + lifetime
+        assert client.get("/api/v1/me").status_code == 401
 
 
 def test_index_two_thousand(config):
