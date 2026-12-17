@@ -1,0 +1,135 @@
+name: YEOBAEK production CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Start with status. Deploy requires the server's per-Digest approval.
+        type: choice
+        options: [status, deploy]
+        default: status
+        required: true
+      request_id:
+        description: Approved 32-character request ID for deploy. Status generates a fresh ID when blank.
+        type: string
+      commit:
+        description: Approved 40-character source commit for deploy.
+        type: string
+      digest:
+        description: Approved sha256 image digest for deploy.
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: yeobaek-production
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  production:
+    if: github.repository == 'Bona-Stella/yeobaek-app' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - name: Validate the requested operation
+        id: request
+        env:
+          OPERATION: ${{ inputs.operation }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ inputs.digest }}
+          HOST: ${{ vars.YEOBAEK_DEPLOY_HOST }}
+          TS_CLIENT_ID: ${{ vars.TS_OIDC_CLIENT_ID }}
+          TS_AUDIENCE: ${{ vars.TS_OIDC_AUDIENCE }}
+        run: |
+          [[ -n "$TS_CLIENT_ID" && -n "$TS_AUDIENCE" ]]
+          [[ "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ && "$HOST" != *..* ]]
+          case "$OPERATION" in
+            status)
+              [[ -z "$COMMIT" && -z "$DIGEST" ]]
+              : "${REQUEST_ID:=$(openssl rand -hex 16)}"
+              ;;
+            deploy)
+              [[ "$COMMIT" =~ ^[a-f0-9]{40}$ && "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+              ;;
+            *) exit 1 ;;
+          esac
+          [[ "$REQUEST_ID" =~ ^[a-f0-9]{32}$ ]]
+          printf 'id=%s\n' "$REQUEST_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Join Tailnet with a temporary node
+        id: tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_OIDC_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:ci-yeobaek
+          hostname: yeobaek-cd-${{ github.run_id }}-${{ github.run_attempt }}
+          args: --accept-dns=false --accept-routes=false
+          use-cache: 'false'
+
+      - name: Call the restricted SSH worker
+        env:
+          OPERATION: ${{ inputs.operation }}
+          REQUEST_ID: ${{ steps.request.outputs.id }}
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ inputs.digest }}
+          HOST: ${{ vars.YEOBAEK_DEPLOY_HOST }}
+          HOST_KEYS: ${{ vars.YEOBAEK_SSH_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.YEOBAEK_DEPLOY_SSH_KEY }}
+        run: |
+          [[ -n "$HOST_KEYS" && -n "$SSH_KEY" ]]
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$HOST_KEYS" > "$ssh_dir/known_hosts"
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          unset SSH_KEY HOST_KEYS
+          ssh-keygen -F "$HOST" -f "$ssh_dir/known_hosts" >/dev/null
+          ssh_command=(ssh -F /dev/null -nT
+            -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15
+            -o ServerAliveCountMax=3 -o IdentitiesOnly=yes -o ClearAllForwardings=yes
+            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null
+            -i "$ssh_dir/key" "deploy@$HOST")
+
+          request="status yeobaek $REQUEST_ID"
+          if [[ "$OPERATION" == deploy ]]; then
+            request="deploy yeobaek $REQUEST_ID $COMMIT $DIGEST"
+          fi
+          rc=0
+          response=$("${ssh_command[@]}" "$request") || rc=$?
+          [[ "$rc" != 255 ]] || { echo 'SSH transport failed'; exit 1; }
+          state=$(jq -er --arg id "$REQUEST_ID" '
+            select(.application == "yeobaek" and .request == $id) | .status
+          ' <<< "$response") || { echo 'Worker did not return a matching receipt'; exit 1; }
+          printf 'YEOBAEK %s %s\n' "$REQUEST_ID" "$state"
+
+          if [[ "$OPERATION" == status ]]; then
+            [[ "$rc" == 0 && "$state" =~ ^(UNKNOWN|PENDING|APPLIED|ROLLED_BACK)$ ]]
+            # A harmless shell command would succeed if the forced-command boundary were absent.
+            denied_rc=0
+            denied=$("${ssh_command[@]}" 'printf YEOBAEK_CD_UNRESTRICTED') || denied_rc=$?
+            [[ "$denied_rc" == 64 ]]
+            jq -e '.status == "DENIED"' <<< "$denied" >/dev/null
+            echo 'Restricted SSH rejected the unsupported command'
+          else
+            jq -e --arg commit "$COMMIT" --arg digest "$DIGEST" '
+              .commit == $commit and .target == $digest
+            ' <<< "$response" >/dev/null
+            [[ "$rc" == 0 && "$state" == APPLIED ]]
+          fi
+
+      - name: Log out and verify the temporary connection closed
+        if: ${{ always() && steps.tailnet.outcome == 'success' }}
+        run: |
+          sudo -n tailscale logout
+          tailscale status --json | jq -e '.BackendState == "NeedsLogin" or .BackendState == "NoState"' >/dev/null
+          printf 'Temporary Tailnet connection logged out\n'
