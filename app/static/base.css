@@ -63,6 +63,7 @@ h2 { font-size: 1.2rem; }
   display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between;
   padding: max(.7rem, env(safe-area-inset-top)) 0 .7rem; border-bottom: 1px solid var(--line); }
 .topbar nav, .actions, .list-paging { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.topbar-toggle, .topbar-action-label { display: none; }
 .page-intro { padding: clamp(1rem, 4vw, 2.4rem) 0 1rem; }
 .page-intro h1 { margin: .4rem 0; }
 .section { margin-top: 2rem; }
@@ -100,7 +101,49 @@ h2 { font-size: 1.2rem; }
 .book-description { margin-top: 0; }
 @media (max-width: 800px) {
   .shelf-search { flex-basis: 125px; max-width: none; }
-  .topbar nav { flex-basis: 100%; justify-content: flex-end; gap: .3rem; }
+  .topbar-actions { flex-basis: 100%; }
+  .topbar nav { justify-content: flex-end; gap: .3rem; }
+}
+@media (max-width: 599px) {
+  .topbar {
+    --topbar-top: max(.5rem, env(safe-area-inset-top));
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem .75rem;
+    padding-block: var(--topbar-top) .75rem;
+  }
+  .topbar .brand { grid-area: 1 / 1; justify-self: start; min-height: 44px; font-size: 1rem; }
+  .topbar .brand-icon { width: 32px; height: 32px; }
+  .topbar-actions { grid-area: 1 / 2; }
+  .topbar-toggle {
+    display: grid; place-items: center; list-style: none; cursor: pointer;
+    width: 44px; min-height: 44px; border: 1px solid transparent; border-radius: 8px;
+    font-size: 1.5rem; line-height: 1;
+  }
+  .topbar-toggle::-webkit-details-marker { display: none; }
+  .topbar-actions[open] > .topbar-toggle, .topbar-toggle:hover {
+    background: var(--surface); border-color: var(--line);
+  }
+  .topbar-actions nav {
+    position: absolute; z-index: 1; inset-inline-end: 0;
+    top: calc(var(--topbar-top) + 44px + .35rem); width: min(15rem, 100%);
+    max-height: calc(100dvh - var(--topbar-top) - 44px - 1rem - env(safe-area-inset-bottom));
+    display: grid; justify-content: stretch; gap: .15rem; overflow-y: auto; padding: .3rem;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / .3);
+  }
+  .topbar-actions nav > .icon-control {
+    width: 100%; grid-template-columns: auto minmax(0, 1fr); justify-items: start; gap: .65rem;
+    padding-inline: .65rem; border-color: transparent; background: transparent; text-align: start;
+  }
+  .topbar-actions nav > .icon-control:hover { border-color: var(--line); }
+  .topbar-action-label { display: block; }
+  .topbar .shelf-search {
+    grid-column: 1 / -1; gap: 0; min-width: 0;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+  }
+  .topbar .shelf-search input, .topbar .shelf-search button { border: 0; background: transparent; }
+  .topbar .shelf-search :focus-visible { outline-offset: -3px; }
+  .shelf > .page-intro { padding-block: .75rem; }
+  .shelf > .section { margin-top: 1.25rem; }
 }
 .work-progress { color: var(--accent); }
 .recent a { gap: .4rem 1rem; flex-wrap: wrap; }
