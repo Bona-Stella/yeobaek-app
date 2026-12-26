@@ -1050,6 +1050,55 @@ def test_search_preserves_composition_focus_and_existing_cards(server):
         browser.close()
 
 
+def test_phone_header_groups_actions_and_keeps_search_full_width(server):
+    origin, _ = server
+    with sync_playwright() as playwright:
+        browser = playwright.webkit.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        enroll_browser(page, origin)
+        header = page.locator(".topbar")
+        menu = header.locator("summary")
+        nav = header.get_by_role("navigation", name="서재 메뉴", include_hidden=True)
+        search = header.get_by_role("search")
+        expect(menu).to_be_visible()
+        expect(nav).to_be_hidden()
+        header_box = header.bounding_box()
+        search_box = search.bounding_box()
+        menu_box = menu.bounding_box()
+        assert search_box["width"] == header_box["width"]
+        assert search_box["y"] >= menu_box["y"] + menu_box["height"]
+
+        menu.tap()
+        expect(nav).to_be_visible()
+        expect(nav.get_by_text("작품 스캔", exact=True)).to_be_visible()
+        manage = nav.get_by_role("button", name="라이브러리 관리", exact=True)
+        manage.tap()
+        dialog = page.get_by_role("dialog", name="라이브러리 관리")
+        dialog.get_by_role("button", name="닫기").tap()
+        expect(manage).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(nav).to_be_hidden()
+        expect(menu).to_be_focused()
+
+        menu.tap()
+        page.get_by_role("heading", name="내 서재").tap(position={"x": 8, "y": 8})
+        expect(nav).to_be_hidden()
+        page.set_viewport_size({"width": 320, "height": 700})
+        menu.tap()
+        expect(nav.get_by_role("link", name="사용자 설정")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        nav.get_by_role("link", name="사용자 설정").tap()
+        expect(page.get_by_role("heading", name="사용자 설정")).to_be_visible()
+        expect(nav).to_be_hidden()
+
+        for width in (820, 1200):
+            page.set_viewport_size({"width": width, "height": 820})
+            expect(menu).to_be_hidden()
+            expect(nav.get_by_role("button", name="새로고침")).to_be_visible()
+            assert abs(search.bounding_box()["y"] - nav.bounding_box()["y"]) <= 1
+        browser.close()
+
+
 def test_home_and_reader_reload_controls_in_standalone_view(server):
     origin, _ = server
     with sync_playwright() as playwright:

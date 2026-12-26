@@ -88,11 +88,34 @@ function shell({ search, action } = {}) {
     me.role === 'admin' ? iconControl('library', '라이브러리 관리', { onclick: scanDialog }) : null,
     iconControl('settings', '사용자 설정', { href: '/settings', 'aria-current': onSettings ? 'page' : null }),
     iconControl('logout', '로그아웃', { onclick: logout }));
+  for (const control of nav.children) {
+    control.append(el('span', { class: 'topbar-action-label', 'aria-hidden': 'true' },
+      control.getAttribute('aria-label')));
+  }
+
+  const phone = matchMedia('(max-width: 599px)');
+  const toggle = el('summary', { class: 'topbar-toggle', 'aria-label': '서재 메뉴' },
+    el('span', { 'aria-hidden': 'true' }, '⋯'));
+  const actions = el('details', { class: 'topbar-actions', open: !phone.matches }, toggle, nav);
+  const { signal } = routeController;
+  phone.addEventListener('change', () => { actions.open = !phone.matches; }, { signal });
+  document.addEventListener('pointerdown', event => {
+    if (phone.matches && actions.open && !actions.contains(event.target) && !event.target.closest?.('dialog')) {
+      actions.open = false;
+    }
+  }, { signal });
+  actions.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !phone.matches || !actions.open) return;
+    event.preventDefault();
+    actions.open = false;
+    toggle.focus();
+  });
+
   return el('main', { class: 'shell' },
     el('header', { class: 'topbar' },
       el('a', { class: 'brand', href: '/', 'aria-label': 'YEOBAEK 서재' },
         el('img', { class: 'brand-icon', src: '/static/icons/yeobaek-192.png', width: 40, height: 40, alt: '' }),
-        'YEOBAEK'), searchForm, nav));
+        'YEOBAEK'), searchForm, actions));
 }
 
 function userSettings(signal, commit) {
@@ -302,6 +325,7 @@ async function shelf(current, signal, commit, after) {
     }
   } };
   const main = shell({ search, action: scanButton });
+  main.classList.add('shelf');
   const totalWorks = el('p', { class: 'shelf-count muted small', hidden: true });
   const intro = headline('내 서재');
   intro.append(totalWorks);
