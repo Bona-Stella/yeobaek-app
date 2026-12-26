@@ -1,5 +1,5 @@
 import { el } from './api.js';
-import { episodeLabel, lineNode, precedingBoundary } from './text-model.js';
+import { lineNode, precedingBoundary } from './text-model.js';
 
 export function metrics(stage, requested, bar, controls, viewportHeight) {
   const width = Math.min(stage.clientWidth, 1440);
@@ -208,7 +208,7 @@ export class Pagination {
       spread.append(el('div', {
         class: 'reader-page', 'data-chapter': displayed.model.id,
         'data-start': displayed.start, 'data-end': displayed.end,
-        role: 'group', 'aria-label': episodeLabel(displayed.model) + ' · ' + (displayed.index + 1) + '페이지',
+        role: 'group', 'aria-label': displayed.model.filename + ' · ' + (displayed.index + 1) + '페이지',
       }, copy, end));
     }
     if (this.layout.columns === 2 && !second) spread.append(el('div', { class: 'reader-page', 'aria-hidden': 'true' }));

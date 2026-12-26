@@ -5,7 +5,7 @@ import { metrics, Pagination } from './pagination.js';
 import { ProgressWriter } from './progress.js';
 import { ScrollReader } from './scroll-reader.js';
 import { applySettings, deviceMode, pageMotion, settingsDialog } from './settings.js';
-import { episodeLabel, normalizeAnchor } from './text-model.js';
+import { normalizeAnchor } from './text-model.js';
 import { showToast } from './toast.js';
 
 export class Reader {
@@ -68,8 +68,16 @@ export class Reader {
       else this.move(direction);
     }, signal);
     this.stage.addEventListener('click', event => {
-      if (event.target.closest('button,a,input,select,dialog') || getSelection()?.isCollapsed === false
+      if (event.target.closest('button,a,input,select,textarea,dialog,[contenteditable]') || getSelection()?.isCollapsed === false
         || performance.now() - (this.lastSwipe ?? -1000) < 350) return;
+      if (this.pagination && this.spread && !this.layoutPending && !this.jumping && !this.settingsPanel && innerWidth >= 600) {
+        const { left, width } = this.stage.getBoundingClientRect();
+        const fraction = (event.clientX - left) / width;
+        if (fraction < .4 || fraction > .6) {
+          this.move(fraction < .4 ? -1 : 1);
+          return;
+        }
+      }
       this.toggleTools(this.root.dataset.tools !== 'hidden');
     }, { signal });
     this.back.addEventListener('click', () => this.writer.flush(true), { signal });
@@ -326,7 +334,7 @@ export class Reader {
     this.position = position;
     this.active = position.model;
     if (old?.model.id !== position.model.id) this.toggleTools(false);
-    this.title.textContent = position.model.novel_title + ' · ' + episodeLabel(position.model);
+    this.title.textContent = position.model.novel_title + ' · ' + position.model.filename;
     this.back.href = '/novels/' + position.model.novel_id;
     const changed = old?.model.id !== position.model.id || old?.offset !== position.offset;
     if (record && changed) {

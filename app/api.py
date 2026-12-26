@@ -36,6 +36,8 @@ def novel_payload(row):
     value = dict(row)
     value.update(json.loads(value.pop("metadata")))
     value["cover"] = bool(value["cover"])
+    resume_path = value.pop("resume_path")
+    value["resume_filename"] = resume_path.rsplit("/", 1)[-1] if resume_path is not None else None
     return value
 
 
@@ -43,7 +45,7 @@ NOVEL_COLUMNS = """
     n.id,n.title,n.metadata,n.cover,
     (SELECT COUNT(*) FROM chapters c WHERE c.novel_id=n.id AND c.available) chapter_count,
     r.chapter_id resume_chapter_id,COALESCE(r.revision,0) revision,r.updated_at,
-    rc.title resume_title,rc.position resume_position,
+    rc.title resume_title,rc.position resume_position,rc.path resume_path,
     rc.available resume_available,p.progress_pct,p.completed_at
 """
 NOVEL_JOINS = """
@@ -215,8 +217,9 @@ def get_chapter(request, chapter_id):
 @router.get("/chapters/{chapter_id}")
 def chapter(chapter_id: Id, request: Request, _user: ReadUser):
     info = get_chapter(request, chapter_id)
-    text = request.app.state.library.text(info.pop("path"))
-    return info | {"content_version": text.version, "length": text.length}
+    path = info.pop("path")
+    text = request.app.state.library.text(path)
+    return info | {"filename": path.rsplit("/", 1)[-1], "content_version": text.version, "length": text.length}
 
 
 @router.get("/chapters/{chapter_id}/content")

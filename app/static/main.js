@@ -5,7 +5,7 @@ import { iconControl } from './icons.js';
 import { Reader } from './reader.js';
 import { clearProgressRecovery, recoverProgress } from './progress.js';
 import { applySettings, settingsDialog } from './settings.js';
-import { ChapterStore, episodeLabel } from './text-model.js';
+import { ChapterStore } from './text-model.js';
 import { clearToast, showToast } from './toast.js';
 import { clearViews, showView, useCover } from './view-cache.js';
 
@@ -225,10 +225,6 @@ function coverFor(novel) {
   return cover;
 }
 
-function resumeLabel(novel) {
-  return episodeLabel({ position: novel.resume_position, title: novel.resume_title });
-}
-
 const readDate = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23',
 });
@@ -246,7 +242,7 @@ function workCard(novel) {
     el('strong', {}, novel.title),
     el('span', { class: 'small muted' }, novel.chapter_count + '화' + (novel.author ? ' · ' + novel.author : '')),
     novel.resume_chapter_id ? el('span', { class: 'small work-progress' },
-      resumeLabel(novel) + (novel.resume_available ? ' ' + state : ' · 파일 없음')) : null);
+      novel.resume_filename + (novel.resume_available ? ' ' + state : ' · 파일 없음')) : null);
 }
 
 async function shelf(current, signal, commit, after) {
@@ -439,7 +435,7 @@ async function shelf(current, signal, commit, after) {
           if (!item.resume_available) progress = '파일 없음';
           else if (Number.isFinite(item.progress_pct)) progress = Math.floor(item.progress_pct) + '%';
           return el('a', { href: item.resume_available ? '/read/' + item.resume_chapter_id : '/novels/' + item.id },
-            el('span', {}, el('strong', {}, item.title), ' · ' + resumeLabel(item)),
+            el('span', {}, el('strong', {}, item.title), ' · ' + item.resume_filename),
             el('span', { class: 'recent-detail small muted' }, lastReadTime(item.updated_at),
               progress ? el('span', { class: 'recent-percent' }, progress) : null));
         });
@@ -518,7 +514,7 @@ async function book(id, current, signal, commit, after) {
       const state = !item.available ? '파일 없음' : item.completed_at ? '읽음' :
         Number.isFinite(item.progress_pct) ? '읽는 중 ' + Math.floor(item.progress_pct) + '%' : '읽지 않음';
       const notes = item.warning?.split(',').filter(Boolean).map(key => warnings[key]).filter(Boolean);
-      const label = episodeLabel(item, true) + ' - ' + item.filename.replace(/\.txt$/i, '');
+      const label = item.filename;
       return el('li', {}, item.available ? el('a', { href: '/read/' + item.id }, label) : el('span', {}, label),
         el('span', { class: 'chapter-reading small muted', title: notes?.join(' · ') },
           item.updated_at != null && (item.progress_pct != null || item.completed_at != null)
@@ -539,7 +535,7 @@ async function book(id, current, signal, commit, after) {
     reset.disabled = !result.has_progress;
     const first = data.items.find(item => item.available);
     const introActions = result.resume_available
-      ? el('a', { class: 'button primary', href: '/read/' + result.resume_chapter_id }, resumeLabel(result) + ' 이어 읽기')
+      ? el('a', { class: 'button primary', href: '/read/' + result.resume_chapter_id }, result.resume_filename + ' 이어 읽기')
       : first ? el('a', { class: 'button primary', href: '/read/' + first.id }, '첫 회차 읽기') : null;
     const details = [result.author, result.category, result.status, result.chapter_count + '화'].filter(Boolean).join(' · ');
     const lastRead = lastReadTime(result.updated_at);

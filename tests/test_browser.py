@@ -79,8 +79,8 @@ def open_book(page):
     page.get_by_role("link", name="달빛 도서관 14화").click()
     expect(page.get_by_role("heading", name="회차 목록")).to_be_visible()
     expect(page.locator(".book-summary")).not_to_contain_text("null")
-    page.get_by_role("link", name="제1화 - 1", exact=True).click()
-    expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1화")
+    page.get_by_role("link", name="1.txt", exact=True).click()
+    expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1.txt")
     return page.url.rsplit("/", 1)[1]
 
 
@@ -220,7 +220,7 @@ def test_pagination_ranges_queued_turns_and_conflict(server):
         assert steps > 4
         expect(exact).to_have_attribute("data-chapter", chapter)
         page.get_by_role("button", name="다음 페이지").click()
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2.txt")
 
         put_settings(a, origin, animation=True, duration=100)
         second_context = browser.new_context(
@@ -232,9 +232,9 @@ def test_pagination_ranges_queued_turns_and_conflict(server):
         wait_for_progress(a, origin, second_chapter, lambda item: item["resume_chapter_id"] == second_chapter)
         assert a.request.get(origin + f"/api/v1/progress/{chapter}").json()["completed_at"]
         page.reload()
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2.txt")
         other.goto(shared)
-        expect(other.locator(".reader-label")).to_have_text("달빛 도서관 · 2화")
+        expect(other.locator(".reader-label")).to_have_text("달빛 도서관 · 2.txt")
         baseline = page.locator(".reader-page[data-chapter]").get_attribute("aria-label")
         page.locator(".reader-stage").evaluate("""stage => {
           for (let i = 0; i < 10; i++) {
@@ -246,7 +246,7 @@ def test_pagination_ranges_queued_turns_and_conflict(server):
         start_index = int(baseline.split(" · ")[-1].replace("페이지", ""))
         target_index = start_index + 10
         expect(page.locator(".page-host > .spread .reader-page[data-chapter]")).to_have_attribute(
-            "aria-label", "2화 · " + str(target_index) + "페이지", timeout=12_000
+            "aria-label", "2.txt · " + str(target_index) + "페이지", timeout=12_000
         )
         expect(page.locator(".turn-overlay")).to_have_count(0)
         committed = page.locator(".page-host > .spread .reader-page[data-chapter]").get_attribute(
@@ -301,7 +301,7 @@ def test_page_break_drops_leading_blank_lines_but_preserves_text_offsets(server,
         earlier = 0
         for index, expected in enumerate((first, second, third)):
             leaf = leaves.nth(index % columns)
-            expect(leaf).to_have_attribute("aria-label", f"1화 · {index + 1}페이지")
+            expect(leaf).to_have_attribute("aria-label", f"1.txt · {index + 1}페이지")
             expect(leaf.locator(".reader-line")).to_have_text(expected)
             expect(leaf).to_have_attribute("data-start", str(earlier))
             earlier = int(leaf.get_attribute("data-end"))
@@ -335,7 +335,7 @@ def test_navigation_keeps_content_visible_and_reuses_cached_views(server):
         book_requests.pop().continue_()
         expect(page.get_by_role("heading", name="회차 목록")).to_be_visible()
 
-        chapter = page.get_by_role("link", name="제1화 - 1", exact=True)
+        chapter = page.get_by_role("link", name="1.txt", exact=True)
         chapter_id = chapter.get_attribute("href").rsplit("/", 1)[1]
         content_api = re.compile(r"/api/v1/chapters/" + chapter_id + r"/content\?")
         requests = []
@@ -346,7 +346,7 @@ def test_navigation_keeps_content_visible_and_reuses_cached_views(server):
         expect(page.locator("#app > .reader")).to_have_count(0)
         assert len(requests) == 1
         requests.pop().continue_()
-        expect(page.locator("#app .reader-label")).to_have_text("달빛 도서관 · 1화")
+        expect(page.locator("#app .reader-label")).to_have_text("달빛 도서관 · 1.txt")
         expect(page.locator("#app .reader-bar")).to_have_css("height", "40px")
         expect(page.locator("#app .reader-controls")).to_have_css("height", "40px")
         expect(page.get_by_role("button", name="설정", exact=True)).to_have_css("height", "32px")
@@ -363,7 +363,7 @@ def test_navigation_keeps_content_visible_and_reuses_cached_views(server):
         pending.fulfill(response=response, json=updated)
         expect(page.locator(".book-description")).to_have_text("백그라운드에서 갱신한 소개")
         chapter.click()
-        expect(page.locator("#app .reader-label")).to_have_text("달빛 도서관 · 1화")
+        expect(page.locator("#app .reader-label")).to_have_text("달빛 도서관 · 1.txt")
         assert not requests
         browser.close()
 
@@ -408,14 +408,15 @@ def test_phone_scroll_stops_at_chapter_end(server, engine):
         expect(reader).to_have_attribute("data-tools", "visible")
         page.evaluate("scrollTo(0, 490)")
         expect(reader).to_have_attribute("data-tools", "hidden")
-        page.mouse.click(190, 265)
+        page.touchscreen.tap(320, 265)
         expect(reader).to_have_attribute("data-tools", "visible")
+        expect(page.locator(".scroll-chapter h2")).to_have_text("1.txt")
         swipe = page.get_by_role("button", name="밀거나 눌러 다음 화")
         swipe.scroll_into_view_if_needed()
         expect(swipe).to_be_visible()
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1.txt")
         swipe_with_touch(swipe, 1, 15)
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1.txt")
         end_label = page.locator(".scroll-end p")
         if engine == "chromium":
             touch = page.context.new_cdp_session(page)
@@ -430,12 +431,40 @@ def test_phone_scroll_stops_at_chapter_end(server, engine):
             touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         else:
             swipe_with_touch(end_label, 2, 56)
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2.txt")
         expect(page.locator(".scroll-chapter")).to_have_count(1)
         swipe.scroll_into_view_if_needed()
         swipe.click()
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 3화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 3.txt")
         expect(page.locator(".scroll-chapter")).to_have_count(1)
+        browser.close()
+
+
+@pytest.mark.parametrize(("engine", "width", "columns"), [("chromium", 820, 1), ("webkit", 1180, 2)])
+def test_wide_page_view_turns_with_side_taps(server, engine, width, columns):
+    origin, _ = server
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page(
+            viewport={"width": width, "height": 820}, has_touch=True, reduced_motion="reduce"
+        )
+        enroll_browser(page, origin)
+        open_book(page)
+        spread = page.locator(".page-host > .spread")
+        expect(spread).to_have_attribute("data-columns", str(columns))
+        first = spread.locator(".reader-page[data-chapter]").first
+        expect(first).to_have_attribute("aria-label", "1.txt · 1페이지")
+
+        page.touchscreen.tap(width * 3 // 4, 300)
+        expect(first).to_have_attribute("aria-label", f"1.txt · {columns + 1}페이지")
+        page.touchscreen.tap(width // 4, 300)
+        expect(first).to_have_attribute("aria-label", "1.txt · 1페이지")
+
+        page.mouse.click(width * 3 // 4, 300)
+        expect(first).to_have_attribute("aria-label", f"1.txt · {columns + 1}페이지")
+        page.touchscreen.tap(width // 2, 300)
+        expect(page.locator(".reader")).to_have_attribute("data-tools", "hidden")
+        expect(first).to_have_attribute("aria-label", f"1.txt · {columns + 1}페이지")
         browser.close()
 
 
@@ -465,7 +494,7 @@ def test_ipad_touch_renders_page_turn_overlay(server):
         expect(spread.locator(".reader-page[data-chapter]").first).not_to_have_attribute("data-start", before)
         page.get_by_role("button", name="다음 회차").click()
         expect(page.locator(".turn-overlay")).to_have_attribute("data-effect", "flip")
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2.txt")
         browser.close()
 
 
@@ -549,10 +578,10 @@ def test_resume_display_and_both_turn_effects(server, engine):
             "nodes => nodes.map(node => Date.parse(node.dateTime))"
         )
         assert times[0] >= times[1]
-        expect(page.locator(".work-progress")).to_have_text(["1화 읽는 중", "1화 읽는 중"])
-        assert page.locator(".recent a").first.inner_text().startswith("달빛 도서관 · 1화")
+        expect(page.locator(".work-progress")).to_have_text(["1.txt 읽는 중", "한 줄.txt 읽는 중"])
+        assert page.locator(".recent a").first.inner_text().startswith("달빛 도서관 · 1.txt")
         page.locator(".works .work").filter(has_text="달빛 도서관").click()
-        page.get_by_role("link", name="1화 이어 읽기", exact=True).click()
+        page.get_by_role("link", name="1.txt 이어 읽기", exact=True).click()
         expect(page.locator(".page-host > .spread")).to_have_attribute("data-columns", "2")
         page.evaluate("document.documentElement.style.setProperty('--page-turn-duration', '500ms')")
         page.get_by_role("button", name="다음 페이지").click()
@@ -645,13 +674,13 @@ def test_reading_dates_and_reset_actions(server):
         expect(states.nth(1)).to_have_text("읽음")
         edges = recorded.evaluate_all("nodes => nodes.map(node => node.getBoundingClientRect().right)")
         assert abs(edges[0] - edges[1]) <= 1
-        expect(page.get_by_role("link", name="제1화 - 1", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="1.txt", exact=True)).to_be_visible()
         book_reset = page.locator(".topbar").get_by_role("button", name="읽기 초기화", exact=True)
         expect(page.locator(".book-summary").get_by_role("button", name="읽기 초기화")).to_have_count(0)
         expect(page.locator(".topbar").get_by_role("button", name="작품 스캔")).to_have_count(0)
         book_reset.click()
         page.get_by_role("button", name="취소", exact=True).click()
-        expect(page.get_by_role("link", name="1화 이어 읽기", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="1.txt 이어 읽기", exact=True)).to_be_visible()
         book_reset.click()
         page.get_by_role("button", name="초기화", exact=True).click()
         expect(page.get_by_role("link", name="첫 회차 읽기", exact=True)).to_be_visible()
@@ -879,12 +908,12 @@ def test_paged_chapter_end_action_and_clean_terminal_notice(server, columns):
         enroll_browser(page, origin)
         put_settings(context, origin, mode="single" if columns == 1 else "double")
         page.get_by_role("link", name="달빛 도서관 14화").click()
-        page.get_by_role("link", name="제2화 - 2", exact=True).click()
+        page.get_by_role("link", name="2.txt", exact=True).click()
         spread = page.locator(".page-host > .spread")
         expect(spread).to_have_attribute("data-columns", str(columns))
         expect(spread.locator(".page-end")).to_have_count(0)
         page.get_by_role("button", name="이전 페이지", exact=True).tap()
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 1.txt")
         next_chapter = spread.get_by_role("button", name="다음 화", exact=True)
         expect(next_chapter).to_be_visible()
         assert next_chapter.evaluate("""button => {
@@ -894,11 +923,11 @@ def test_paged_chapter_end_action_and_clean_terminal_notice(server, columns):
           return text.bottom <= box.top && leaf.getBoundingClientRect().bottom - box.bottom < 30;
         }""")
         next_chapter.tap()
-        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2화")
+        expect(page.locator(".reader-label")).to_have_text("달빛 도서관 · 2.txt")
 
         page.goto(origin)
         page.get_by_role("link", name="한 줄 1화").click()
-        page.get_by_role("link", name="제1화 - 한 줄", exact=True).click()
+        page.get_by_role("link", name="한 줄.txt", exact=True).click()
         expect(spread.locator(".page-end")).to_have_count(0)
         page.get_by_role("button", name="다음 페이지", exact=True).tap()
         expect(page.locator("#app-status")).to_have_text("작품 끝입니다.")
