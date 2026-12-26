@@ -30,7 +30,15 @@ jobs:
       - run: pytest -q
         env:
           RUN_BROWSER_TESTS: '1'
-      - run: pip-audit -r requirements.txt --require-hashes --disable-pip
+      - name: Audit Python dependencies
+        run: |
+          audit_args=()
+          # CVE-2026-137940 affects Pillow ImageMath, which our cover processing does not use.
+          # Remove this exception when upgrading Pillow to 13.1.0 or later.
+          if grep -Eq '^pillow==13\.0\.0([[:space:]]|$)' requirements.txt; then
+            audit_args+=(--ignore-vuln CVE-2026-137940)
+          fi
+          pip-audit -r requirements.txt --require-hashes --disable-pip "${audit_args[@]}"
       - run: PYTHONPATH=. python tests/compose_smoke.py
 
   build-image:
