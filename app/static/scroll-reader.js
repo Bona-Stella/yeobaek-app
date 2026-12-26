@@ -1,5 +1,5 @@
 import { el } from './api.js';
-import { episodeLabel, lineNode, precedingBoundary } from './text-model.js';
+import { lineNode, precedingBoundary } from './text-model.js';
 
 function readingY() { return Math.round((visualViewport?.height ?? innerHeight) * .2); }
 
@@ -28,7 +28,7 @@ export class ScrollReader {
     this.closed = false;
     this.chunkNodes = new Map();
     this.node = el('article', { class: 'scroll-chapter', 'data-chapter': model.id },
-      el('h2', {}, episodeLabel(model, true)));
+      el('h2', {}, model.filename));
     stage.replaceChildren(el('div', { class: 'scroll-strip' }, this.node));
     for (let index = 0; index < model.lines.length; index += 80) {
       const lines = model.lines.slice(index, index + 80);

@@ -1,10 +1,5 @@
 import { api, el } from './api.js';
 
-export function episodeLabel({ number, position, title }, withPrefix = false) {
-  const episode = Number.isInteger(position) ? position + 1 : number ?? null;
-  return episode === null ? title || '회차' : (withPrefix ? '제' : '') + episode + '화';
-}
-
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ko', { granularity: 'grapheme' }) : null;
 
 export function boundaries(text) {
