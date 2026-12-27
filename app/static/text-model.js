@@ -2,6 +2,10 @@ import { api, el } from './api.js';
 
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ko', { granularity: 'grapheme' }) : null;
 
+export function chapterTitle(filename) {
+  return filename.replace(/\.txt$/i, '') || filename;
+}
+
 export function boundaries(text) {
   if (segmenter) return Array.from(segmenter.segment(text), item => item.index).concat(text.length);
   const result = [0];
@@ -77,11 +81,14 @@ export class ChapterStore {
 
   async load(id) {
     const options = { signal: this.controller.signal };
-    const info = await api('/chapters/' + id, options);
+    let info;
     let start = 0;
     const lines = [];
     do {
-      const chunk = await api('/chapters/' + id + '/content?start=' + start, options);
+      const path = '/chapters/' + id + '/content?start=' + start;
+      const chunk = await api(start ? path : path + '&include_chapter=true', options);
+      // Older servers may still be handling requests during a rolling update.
+      info ??= chunk.chapter ?? await api('/chapters/' + id, options);
       if (chunk.content_version !== info.content_version || chunk.start !== start ||
           (chunk.next_start !== null && chunk.next_start <= start)) {
         throw new Error('content_changed');

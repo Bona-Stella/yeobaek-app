@@ -6,7 +6,20 @@ HTML 진입점은 `/`, `/novels/{id}`, `/read/{id}`, `/settings`, `/login`입니
 
 목록은 `{items, next_offset}`를 사용합니다. 작품 검색의 `q`는 제목과 작가에 적용되고 `category`와 함께 사용할 수 있습니다. `GET /novels/categories`는 현재 열람 가능한 작품에 지정된 분류를 `items`로, 미분류 작품까지 합친 전체 작품 수를 `total`로 반환합니다. 작품 목록의 `recent=true`는 본인의 이어 읽기를 가장 최근에 저장된 순서로 반환합니다. `updated_at`은 Unix 초이며 소수점 이하를 포함할 수 있습니다. 회차 목록과 회차 상세는 `filename`에 확장자를 포함한 파일명을 반환합니다. 작품 응답은 이어 읽을 회차의 파일명을 `resume_filename`에 반환합니다. 이어 읽기 기록이 없으면 이 값은 `null`입니다. 회차 목록에는 해당 사용자 읽기 기록이 남은 제거 회차가 `available: 0`으로 포함될 수 있습니다. 표지, CSS, 글꼴은 각각 인증된 리소스 URL로 접근합니다.
 
+서재에서 `GET /novels?include_shelf=true`를 요청하면 `shelf`에 전체 분류 목록(`items`), 전체 작품 수(`total`), 최근 스캔의 변경 식별자(`revision`)가 함께 반환됩니다. 검색 조건은 작품 목록에만 적용합니다. 최근 스캔이 없거나 실패했으면 `revision`은 `null`입니다.
+
+`GET /chapters/{id}/content?include_chapter=true`는 본문과 같은 버전의 회차 상세 정보를 `chapter`에 함께 반환합니다. 뷰어는 첫 번째 본문 요청에서만 이 옵션을 사용합니다. 두 옵션 모두 생략하면 기존 응답 형식을 유지합니다.
+
 본문 응답에는 `start`, `end`, `length`, `next_start`, `content_version`, `lines`가 있습니다. 범위는 UTF-16이며 끝 위치를 포함하지 않습니다. `lines`의 각 항목에는 `paragraph_index`, `line_start`, `start`, `end`, `text`, `dialogue`, `line_end`, `newline`이 있습니다. `newline`이 true면 해당 범위에 논리 LF 하나를 포함합니다. 요청 범위를 그라핌 경계에 맞춰 조정합니다. 요청을 이어갈 때는 응답의 `next_start`를 사용하세요.
+
+### 개인 서재 및 책갈피
+
+- `GET /novels`는 `reading=all|unread|reading|paused|finished`, `favorites=true`, `sort=title|recent|added`를 지원합니다. 작품의 `reading_state`는 화면에 적용할 상태, `manual_state`는 활성화된 수동 지정값, `work_pct`는 실제 회차 기록의 평균입니다. `recent=true`는 숨긴 작품을 제외합니다.
+- `PATCH /novels/{id}/shelf`는 현재 계정의 `favorite`, `hidden`을 부분 변경합니다. `app/api.py`의 `MANUAL_READING_STATE` 기본값은 `False`입니다. 이때 `manual_enabled=false`이며 기존 수동 지정값은 보존하고 회차 기록으로 상태를 계산합니다. `status`는 초기화용 `auto`만 허용하며 `paused`와 `finished` 지정은 422로 거부합니다. 기능을 켜고 서버를 재시작하면 수동 지정과 상태 필터가 다시 표시됩니다. `GET /novels/{id}/jump?episode=1`은 정렬된 첫 회차의 ID를 반환합니다.
+- `POST /chapters/{id}/bookmarks`에 현재 `content_version`과 `offset_utf16`을 보냅니다. 중복 위치는 한 번만 저장됩니다. `GET /novels/{id}/bookmarks`는 현재 계정의 책갈피 목록을 반환하며 `DELETE /bookmarks/{id}`로 삭제합니다. 쓰기 성공 응답은 204입니다.
+- 회차 상세의 `chapter_count`는 이동 가능한 전체 회차 수, `next_size`는 다음 TXT의 바이트 수입니다.
+
+### 읽기 기록
 
 진행률 PUT은 회차와 작품 revision을 함께 검증합니다. 서버가 UTF-16 좌표와 파일 버전을 검증한 다음 문맥, 문단 좌표, 비율을 계산합니다. 완료 여부 변경에는 완료 API와 현재 회차 revision을 사용합니다. 설정 PUT의 본문은 `{settings, expected_revision}`입니다. 경합에서는 409와 현재 상태를 반환합니다.
 

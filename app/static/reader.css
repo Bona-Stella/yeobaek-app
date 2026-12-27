@@ -71,7 +71,7 @@ html:has(#app > .reader) { background: var(--reader-bg); overflow-anchor: none; 
 .reader :is(.reader-bar, .reader-controls):has(:focus-visible) { opacity: 1; pointer-events: auto; }
 .reader-stage { min-height: 100vh; min-height: 100svh; }
 .reader-viewport-meter { position: fixed; width: 0; height: 100vh; height: 100svh; visibility: hidden; pointer-events: none; }
-.reader-stage.is-scroll { padding-top: calc(var(--reader-top) + env(safe-area-inset-top));
+.reader-stage.is-scroll { touch-action: manipulation; padding-top: calc(var(--reader-top) + env(safe-area-inset-top));
   padding-bottom: calc(var(--reader-bottom) + env(safe-area-inset-bottom)); }
 .scroll-strip { max-width: 800px; margin: 0 auto; padding: 0 var(--page-padding); }
 .scroll-chapter { display: flow-root; }
@@ -119,6 +119,18 @@ html:has(#app > .reader) { background: var(--reader-bg); overflow-anchor: none; 
 .turn-face-front { box-shadow: inset 1px 0 14px rgb(0 0 0 / .16); }
 .turn-face-back { box-shadow: inset -1px 0 14px rgb(0 0 0 / .16); }
 .turn-stationary { background: var(--reader-bg); }
+@media (scripting: enabled) {
+  .app-splash {
+    position: fixed;
+    inset: 0;
+    background: url("/static/icons/yeobaek-192.png") center / 72px 72px no-repeat;
+    animation: splash-in 160ms ease-out 300ms backwards;
+  }
+}
+@keyframes splash-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .app-splash { animation-duration: 0s; }
+}
 .reader-message { max-width: 38rem; margin: 2rem auto; padding: 0 1rem; }
 .reader-toast { position: fixed; bottom: calc(var(--reader-bottom) + 1rem + env(safe-area-inset-bottom));
   left: 50%; translate: -50%; z-index: 4; max-width: min(100% - 1.25rem, 32rem); width: max-content;
@@ -219,3 +231,32 @@ html.reader-settings-open, html.reader-settings-open body { overflow: hidden; ov
   cursor: pointer; color: var(--muted); font-variant-numeric: tabular-nums;
 }
 .wheel-option[aria-selected="true"] { color: var(--ink); background: var(--bubble-bg); font-weight: 660; }
+
+:root[data-reader-theme="black"]:has(#app > .reader),
+:root[data-reader-theme="black"] .route-staging {
+  --reader-bg: #000;
+  --reader-text: #bcbab5;
+  --bubble-bg: #181818;
+}
+.reader-controls .indicator { border-color: transparent; background: transparent; font-variant-numeric: tabular-nums; }
+.reader-controls .indicator:hover { border-color: var(--line); }
+.reading-nav { width: min(26rem, 100% - 1.5rem); }
+.reading-nav h2, .reading-nav h3, .reading-nav p { margin: 0; }
+.reading-nav p:empty { display: none; }
+.reading-nav > * + *, .bookmark-list > * + * { margin-top: .75rem; }
+.jump-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.jump-row input, .bookmark-list button:first-child { min-width: 0; flex: 1; }
+.jump-row input[type=range] { accent-color: var(--accent); padding: 0; }
+.jump-row output { font-variant-numeric: tabular-nums; min-width: 4ch; text-align: right; }
+.bookmark-title { border-top: 1px solid var(--line); padding-top: 1rem; }
+.remote-prompt {
+  position: fixed; left: 50%; bottom: calc(var(--reader-bottom) + 1rem + env(safe-area-inset-bottom));
+  translate: -50%; z-index: 5; width: max-content; max-width: calc(100% - 2rem);
+  border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: .7rem; font-size: .85rem;
+}
+.reading-info { display: none; }
+.reader[data-tools="hidden"] .reading-info {
+  display: block; pointer-events: none; position: fixed; inset-inline: 0; bottom: env(safe-area-inset-bottom);
+  text-align: center; background: var(--reader-bg); color: var(--muted); padding: .18rem .5rem;
+  font-size: clamp(10px, 2.7vw, 12px); font-variant-numeric: tabular-nums; line-height: 1.35;
+}

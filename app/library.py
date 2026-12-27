@@ -13,7 +13,7 @@ import unicodedata
 import uuid
 import warnings
 from array import array
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from contextlib import ExitStack, contextmanager
 
 import regex
@@ -450,6 +450,50 @@ class Library:
             self.root_id = identity
         return result, nested
 
+    def renamed_chapters(self, works):
+        # Only compare new paths with missing chapters that have a saved text version.
+        # Read files before acquiring the SQLite write lock.
+        files = {path: info for *_, group in works for path, info in group}
+        with self.db.read() as conn:
+            known = {row["path"] for row in conn.execute("SELECT path FROM chapters")}
+            new = files.keys() - known
+            if not new or not known - files.keys():
+                return []
+            rows = conn.execute("""
+                SELECT c.path,c.novel_id,c.size,MIN(v.content_version) AS version
+                FROM chapters c JOIN (
+                  SELECT chapter_id,content_version FROM progress WHERE content_version IS NOT NULL
+                  UNION ALL SELECT chapter_id,content_version FROM bookmarks
+                ) v ON c.id=v.chapter_id
+                GROUP BY c.id HAVING COUNT(DISTINCT v.content_version)=1
+            """).fetchall()
+        missing = defaultdict(list)
+        sizes = set()
+        for row in rows:
+            if row["path"] not in files:
+                folder = row["path"].rpartition("/")[0]
+                sizes.add((folder, row["size"]))
+                missing[folder, row["version"]].append(row)
+        matches = defaultdict(list)
+        for path in new:
+            folder = path.rpartition("/")[0]
+            if (folder, files[path].st_size) not in sizes:
+                continue
+            try:
+                with open_file(self.config.library, path, self.config.max_txt) as (source, stamp):
+                    if stamp != fingerprint(files[path]):
+                        continue
+                    value = decode(file_bytes(source, stamp, self.config.max_txt))
+            except Problem:
+                continue
+            version = hashlib.sha256(value.encode("utf-8")).hexdigest()
+            matches[folder, version].append(path)
+        return [
+            (rows[0], matches[key][0])
+            for key, rows in missing.items()
+            if len(rows) == 1 and len(matches[key]) == 1
+        ]
+
     def scan(self, run_id=None, *, blocking=False):
         if not self.scanning.acquire(blocking=blocking):
             return None
@@ -468,10 +512,15 @@ class Library:
                 counts = Counter(nested=nested)
                 chapter_count = sum(len(files) for _, _, _, _, files in works)
                 status, novel_count = "ok", len(works)
+                renames = self.renamed_chapters(works)
             with self.db.write() as conn:
                 revision = run_id
                 if status == "ok":
                     changes = conn.total_changes
+                    for old, path in renames:
+                        if "/" not in path:
+                            conn.execute("UPDATE novels SET path=? WHERE id=?", (path, old["novel_id"]))
+                        conn.execute("UPDATE chapters SET path=? WHERE path=?", (path, old["path"]))
                     counts.update(self.update_index(conn, works))
                     if conn.total_changes == changes:
                         previous = conn.execute(

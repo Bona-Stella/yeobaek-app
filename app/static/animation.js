@@ -128,7 +128,9 @@ export function gestures(stage, axisFor, move, signal) {
     if (start.axis === 'horizontal' && Math.abs(dx) >= minimum && Math.abs(dx) >= Math.abs(dy) * 1.35)
       return dx < 0 ? 1 : -1;
     if (Math.abs(dy) < minimum || Math.abs(dy) < Math.abs(dx) * 1.3) return 0;
-    if (start.axis === 'down' && dy > 0 || start.axis === 'up' && dy < 0 || start.axis === 'vertical') return 1;
+    if (start.axis === 'horizontal') return dy > 0 ? 'show' : 'hide';
+    if ((start.axis === 'down' || (start.axis === 'up' && scrollY <= 5)) && dy > 0) return 'show';
+    if (start.axis === 'up' && dy < 0 || start.axis === 'vertical') return 1;
     return 0;
   }
 
@@ -136,7 +138,8 @@ export function gestures(stage, axisFor, move, signal) {
     if (event.cancelable) event.preventDefault();
     if (start.handled) return;
     start.handled = true;
-    move(input, start.axis);
+    if (typeof input === 'string') move(input, 'tools');
+    else move(input, start.axis);
   }
 
   function finish(id, point, event) {

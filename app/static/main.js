@@ -1,13 +1,13 @@
 import { api, el, errorText, setCsrf } from './api.js';
 import { accountSecurity } from './account-security.js';
 import { adminUsers } from './admin-users.js';
-import { iconControl } from './icons.js';
+import { iconControl, iconSvg } from './icons.js';
 import { Reader } from './reader.js';
 import { clearProgressRecovery, recoverProgress } from './progress.js';
 import { applySettings, settingsDialog } from './settings.js';
-import { ChapterStore } from './text-model.js';
+import { ChapterStore, chapterTitle } from './text-model.js';
 import { clearToast, showToast } from './toast.js';
-import { clearViews, showView, useCover } from './view-cache.js';
+import { clearViews, releaseCover, showView, useCover } from './view-cache.js';
 
 const app = document.querySelector('#app');
 let reader;
@@ -238,11 +238,20 @@ async function scanLibrary(button, signal, onComplete) {
   }
 }
 
-function coverFor(novel) {
+async function waitForCovers(ready) {
+  if (!ready.length) return;
+  // One slow image must not keep the previous screen on display indefinitely.
+  let timeout;
+  await Promise.race([Promise.all(ready), new Promise(resolve => { timeout = setTimeout(resolve, 450); })]);
+  clearTimeout(timeout);
+}
+
+function coverFor(novel, ready) {
   const cover = el('div', { class: 'cover', 'aria-hidden': 'true' }, el('span', {}, novel.title));
   if (novel.cover) {
     const img = el('img', { alt: '' });
-    useCover('/api/v1/novels/' + novel.id + '/cover', img, routeController.signal);
+    const loaded = useCover('/api/v1/novels/' + novel.id + '/cover', img, routeController.signal, Boolean(ready));
+    if (ready) ready.push(loaded);
     cover.append(img);
   }
   return cover;
@@ -252,20 +261,98 @@ const readDate = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23',
 });
 
-function lastReadTime(timestamp) {
+const shelfDate = new Intl.DateTimeFormat('ko-KR', {
+  year: '2-digit', month: '2-digit', day: '2-digit',
+});
+
+function resumeLabel(novel) {
+  return '제' + (novel.resume_position + 1) + '화';
+}
+
+function progressLabel(percent) {
+  return Number.isFinite(percent) ? Math.floor(percent) + '%' : '';
+}
+
+function lastReadTime(timestamp, format = readDate) {
   if (!Number.isFinite(timestamp)) return null;
   const date = new Date(timestamp * 1000);
   if (!Number.isFinite(date.getTime())) return null;
-  return el('time', { datetime: date.toISOString() }, readDate.format(date));
+  return el('time', { datetime: date.toISOString() }, format.format(date));
 }
 
-function workCard(novel) {
+const readingStates = { all: '전체 상태', unread: '미열람', reading: '읽는 중', finished: '완독', paused: '보류' };
+const orders = { title: '제목순', recent: '최근 읽은 순', added: '최근 추가순' };
+
+function choices(label, options, value) {
+  const select = el('select', { 'aria-label': label }, Object.entries(options).map(
+    ([key, name]) => el('option', { value: key }, name)));
+  if (Object.hasOwn(options, value)) select.value = value;
+  return select;
+}
+
+// A shelf edit may still be saving when the user leaves the page.
+const shelfWrites = new Set();
+
+function shelfToggle(novel, key) {
+  const star = key === 'favorite';
+  const button = iconControl(star ? 'star' : 'eye', '');
+  button.classList.add(star ? 'favorite' : 'recent-visibility');
+  let saved = novel[key];
+  let desired = saved;
+  let saving = false;
+
+  function paint() {
+    const label = star ? novel.title + ' 즐겨찾기' :
+      desired ? '홈 이어 읽기에 표시' : '홈 이어 읽기에서 숨기기';
+    button.setAttribute('aria-pressed', String(desired));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    const caption = button.querySelector('.topbar-action-label');
+    if (caption) caption.textContent = label;
+  }
+
+  async function save() {
+    saving = true;
+    try {
+      while (saved !== desired) {
+        const value = desired;
+        await api('/novels/' + novel.id + '/shelf', {
+          method: 'PATCH', body: { [key]: value }, keepalive: true,
+        });
+        saved = value;
+        novel[key] = value;
+      }
+    } catch (error) {
+      desired = saved;
+      paint();
+      if (error.status === 401) requireLogin();
+      else showToast(errorText(error), { error: true });
+    } finally { saving = false; }
+  }
+
+  button.onclick = () => {
+    desired = !desired;
+    paint();
+    if (!star && matchMedia('(max-width: 599px)').matches) button.closest('details').open = false;
+    if (saving) return;
+    const pending = save();
+    shelfWrites.add(pending);
+    pending.finally(() => shelfWrites.delete(pending));
+  };
+  paint();
+  return button;
+}
+
+function workCard(novel, ready) {
   const state = novel.completed_at ? '읽음' : '읽는 중';
-  return el('a', { href: '/novels/' + novel.id, class: 'work' }, coverFor(novel),
+  const link = el('a', { href: '/novels/' + novel.id, class: 'work' }, coverFor(novel, ready),
     el('strong', {}, novel.title),
     el('span', { class: 'small muted' }, novel.chapter_count + '화' + (novel.author ? ' · ' + novel.author : '')),
-    novel.resume_chapter_id ? el('span', { class: 'small work-progress' },
-      novel.resume_filename + (novel.resume_available ? ' ' + state : ' · 파일 없음')) : null);
+    ['paused', 'finished'].includes(novel.reading_state)
+      ? el('span', { class: 'small work-progress' }, readingStates[novel.reading_state])
+      : novel.resume_chapter_id ? el('span', { class: 'small work-progress' },
+      resumeLabel(novel) + (novel.resume_available ? ' ' + state : ' · 파일 없음')) : null);
+  return el('div', { class: 'work-card' }, link, shelfToggle(novel, 'favorite'));
 }
 
 async function shelf(current, signal, commit, after) {
@@ -278,6 +365,8 @@ async function shelf(current, signal, commit, after) {
   let timer;
   let request;
   let paintedFilter;
+  let pendingFilter;
+  let recentLoaded = false;
   let nextOffset = null;
   const cards = new Map();
 
@@ -308,7 +397,7 @@ async function shelf(current, signal, commit, after) {
     function beginEdit() {
       clearTimeout(timer);
       editing = true;
-      request?.abort();
+      if (pendingFilter) request?.abort();
     }
 
     function scheduleSearch() {
@@ -328,7 +417,42 @@ async function shelf(current, signal, commit, after) {
   main.classList.add('shelf');
   const totalWorks = el('p', { class: 'shelf-count muted small', hidden: true });
   const intro = headline('내 서재');
-  intro.append(totalWorks);
+  const reading = choices('읽기 상태', readingStates, params.get('reading'));
+  reading.hidden = true;
+  const initialSort = params.get('sort');
+  const selected = Object.hasOwn(orders, initialSort) ? initialSort : 'title';
+  const sortOptions = Object.entries(orders).map(([value, label]) =>
+    el('label', { class: 'sort-option' },
+      el('input', { type: 'radio', name: 'sort', value, checked: value === selected }),
+      iconSvg(value), label, iconSvg('check')));
+  const favorites = el('input', { type: 'checkbox', checked: params.get('favorites') === 'true' });
+  const reset = el('button', { type: 'button', class: 'filter-reset', onclick: () => {
+    filters.elements.sort.value = 'title';
+    favorites.checked = false;
+    reading.value = 'all';
+    updateFilters();
+  } }, iconSvg('refresh'), '초기화');
+  const filters = el('form', { class: 'shelf-filters', method: 'dialog', onchange: updateFilters },
+    el('header', {}, el('h2', { id: 'filters-title' }, '필터 · 정렬'), reset),
+    el('fieldset', {}, el('legend', {}, '정렬 기준'), sortOptions),
+    reading,
+    el('label', { class: 'favorites-option' }, iconSvg('star'), '즐겨찾기만 보기', favorites),
+    el('button', { type: 'submit', class: 'primary' }, '완료'));
+  const dialog = el('dialog', { class: 'filter-dialog', 'aria-labelledby': 'filters-title' }, filters);
+  const countBadge = el('span', { class: 'filter-count', hidden: true });
+  const toggle = el('button', { class: 'shelf-options', 'aria-haspopup': 'dialog', onclick: () => {
+    filters.elements.sort.forEach(option => { option.autofocus = option.checked; });
+    dialog.showModal();
+  } }, iconSvg('filters'), '필터 · 정렬', countBadge);
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener('close', () => clearToast(dialog));
+  function updateFilters() {
+    reset.disabled = !favorites.checked && filters.elements.sort.value === 'title' && reading.value === 'all';
+    refresh(deferredReload).catch(reportError);
+  }
+  intro.append(totalWorks, toggle, dialog);
   const recentRoot = el('section', { class: 'section' });
   const categories = el('nav', { class: 'category-tabs', 'aria-label': '작품 분류', hidden: true });
   const heading = el('h2', {});
@@ -341,11 +465,16 @@ async function shelf(current, signal, commit, after) {
   function reportError(error) {
     if (signal.aborted || error.name === 'AbortError') return;
     if (error.status === 401) requireLogin();
-    else showToast(errorText(error), { error: true });
+    else showToast(errorText(error), { error: true, host: dialog.open ? dialog : document.body });
   }
 
   function activeFilter() {
-    return new URLSearchParams({ q: query, category });
+    const result = new URLSearchParams({ q: query, category });
+    if (!reading.hidden && reading.value !== 'all') result.set('reading', reading.value);
+    if (favorites.checked) result.set('favorites', 'true');
+    const sort = filters.elements.sort.value;
+    if (sort !== 'title') result.set('sort', sort);
+    return result;
   }
 
   function updateTabs() {
@@ -354,17 +483,33 @@ async function shelf(current, signal, commit, after) {
     }
   }
 
-  function paintWorks(result, append = false) {
+  async function prepareWorks(result, append = false) {
+    const ready = [];
+    const firstScreen = Math.min(12, Math.max(4, Math.floor(innerWidth / 174) * 2));
+    const prepared = result.items.map((novel, index) => {
+      const existing = cards.get(novel.id);
+      if (existing && JSON.stringify(existing.novel) === JSON.stringify(novel)) return existing;
+      // Only observe offscreen covers once the filter is committed.
+      return { novel, node: index < firstScreen ? workCard(novel, ready) : null };
+    });
+    await waitForCovers(ready);
+    return () => paintWorks(result, prepared, append);
+  }
+
+  function paintWorks(result, prepared, append) {
     const seen = new Set();
     let cursor = append ? null : works.firstElementChild;
-    for (const novel of result.items) {
-      const signature = JSON.stringify(novel);
-      let card = cards.get(novel.id);
-      if (!card || card.signature !== signature) {
-        const node = workCard(novel);
-        if (card?.node === cursor) cursor = cursor.nextElementSibling;
-        card?.node.remove();
-        cards.set(novel.id, card = { signature, node });
+    for (const [index, novel] of result.items.entries()) {
+      const card = prepared[index];
+      const old = cards.get(novel.id);
+      if (old !== card) {
+        if (old?.node === cursor) cursor = cursor.nextElementSibling;
+        if (old) {
+          releaseCover(old.node);
+          old.node.remove();
+        }
+        card.node ??= workCard(novel);
+        cards.set(novel.id, card);
       }
       seen.add(novel.id);
       if (card.node !== cursor) works.insertBefore(card.node, cursor);
@@ -373,99 +518,120 @@ async function shelf(current, signal, commit, after) {
     if (!append) {
       for (const [id, { node }] of cards) {
         if (seen.has(id)) continue;
+        releaseCover(node);
         node.remove();
         cards.delete(id);
       }
     }
+    for (const card of cards.values()) card.pinned = card.novel.favorite;
     nextOffset = result.next_offset;
     nextButton.hidden = nextOffset === null;
     nextButton.disabled = false;
   }
 
   async function loadMore() {
-    if (nextOffset === null || editing || nextButton.disabled) return;
+    if (nextOffset === null || editing || pendingFilter || nextButton.disabled) return;
     const active = request;
     nextButton.disabled = true;
     const options = activeFilter();
-    options.set('offset', nextOffset);
     try {
-      const result = await api('/novels?' + options, { signal: active.signal });
-      if (!active.signal.aborted && active === request) paintWorks(result, true);
+      if (shelfWrites.size) await Promise.all(shelfWrites);
+      // Unpinning can move a visible book past the page boundary. Re-read
+      // the overlap and append only titles we haven't already displayed.
+      const unpinned = [...cards.values()].filter(card => card.pinned && !card.novel.favorite);
+      let offset = Math.max(0, nextOffset - unpinned.length);
+      let result;
+      do {
+        options.set('offset', offset);
+        result = await api('/novels?' + options, { signal: active.signal });
+        if (active.signal.aborted) return;
+        result.items = result.items.filter(novel => !cards.has(novel.id));
+        offset = result.next_offset;
+      } while (!result.items.length && offset !== null);
+      const paint = await prepareWorks(result, true);
+      if (!active.signal.aborted && active === request) paint();
     } catch (error) { reportError(error); }
     finally { nextButton.disabled = false; }
+  }
+
+  function paintCategories({ items, total, revision, manual_enabled }) {
+    reading.hidden = !manual_enabled;
+    libraryRevision = revision;
+    totalWorks.textContent = '전체 작품 ' + total.toLocaleString('ko-KR') + '개';
+    totalWorks.hidden = false;
+    categories.hidden = !items.length && !category;
+    categories.replaceChildren(...['', ...items].map(name => el('button', {
+      type: 'button', 'data-category': name, onclick: () => {
+        category = name;
+        refresh().catch(reportError);
+      },
+    }, name || '전체')));
+  }
+
+  function paintRecent({ items }) {
+    recentLoaded = true;
+    const entries = items.map(item => {
+      const progress = item.resume_available ? progressLabel(item.progress_pct) : '파일 없음';
+      return el('a', { 'data-novel': item.id, href: item.resume_available ? '/read/' + item.resume_chapter_id : '/novels/' + item.id },
+        el('span', {}, el('strong', {}, item.title), ' · ' + resumeLabel(item)),
+        el('span', { class: 'recent-detail small muted' }, lastReadTime(item.updated_at, shelfDate),
+          progress ? el('span', { class: 'recent-percent' }, progress) : null));
+    });
+    recentRoot.replaceChildren();
+    if (entries.length) recentRoot.append(el('h2', {}, '이어 읽기'), el('div', { class: 'recent' }, entries));
   }
 
   async function refresh(force = false) {
     if (signal.aborted || editing) return;
     const filter = activeFilter();
-    if (!force && paintedFilter === filter.toString() && !request.signal.aborted) return;
+    const key = filter.toString();
+    if (!force && !request?.signal.aborted && (pendingFilter ?? paintedFilter) === key) return;
     request?.abort();
-    request = new AbortController();
-    const active = request;
+    const active = request = new AbortController();
+    pendingFilter = key;
     const options = new URLSearchParams(filter);
     options.set('offset', 0);
-    await showView(['/novels?' + options], result => {
-      if (signal.aborted || active.signal.aborted || editing) return;
-      paintedFilter = filter.toString();
-      params.delete('q');
-      params.delete('category');
-      if (query) params.set('q', query);
-      if (category) params.set('category', category);
-      history.replaceState(history.state, '', '/' + (params.size ? '?' + params : ''));
-      updateTabs();
-      recentRoot.hidden = Boolean(query || category);
-      heading.textContent = query ? '검색 결과' : (category || '전체 작품');
-      paintWorks(result);
-      empty.hidden = Boolean(result.items.length);
-      if (!empty.hidden) empty.textContent = query ? '검색 결과가 없습니다.' : category
-        ? '이 분류에 등록된 작품이 없습니다.' : '서재가 비어 있습니다.';
-      commit(main);
-    }, { signal: active.signal, after });
+    if (force) options.set('include_shelf', 'true');
+    const paths = ['/novels?' + options];
+    const filtered = Boolean(query || category || favorites.checked || filter.has('reading'));
+    if (!filtered && (force || !recentLoaded)) paths.push('/novels?recent=true&limit=8');
+    try {
+      await showView(paths, async (result, recent) => {
+        const paint = await prepareWorks(result);
+        if (signal.aborted || active.signal.aborted || editing) return;
+        if (result.shelf) {
+          paintCategories(result.shelf);
+          deferredReload = false;
+        }
+        if (recent) paintRecent(recent);
+        else if (force) recentLoaded = false;
+        paintedFilter = key;
+        for (const key of ['q', 'category', 'sort', 'favorites', 'reading']) {
+          if (filter.get(key)) params.set(key, filter.get(key));
+          else params.delete(key);
+        }
+        const count = ['sort', 'favorites', 'reading'].filter(key => filter.has(key)).length;
+        countBadge.hidden = !count;
+        countBadge.textContent = String(count);
+        reset.disabled = !count;
+        history.replaceState(history.state, '', '/' + (params.size ? '?' + params : ''));
+        updateTabs();
+        recentRoot.hidden = filtered;
+        heading.textContent = query ? '검색 결과' : (category || '전체 작품');
+        paint();
+        empty.hidden = Boolean(result.items.length);
+        if (!empty.hidden) empty.textContent = filtered && !query ? '조건에 맞는 작품이 없습니다.' : query ? '검색 결과가 없습니다.' : category
+          ? '이 분류에 등록된 작품이 없습니다.' : '서재가 비어 있습니다.';
+        commit(main);
+      }, { signal: active.signal, after: shelfWrites.size ? Promise.all([after, ...shelfWrites]) : after });
+    } finally {
+      if (active === request) pendingFilter = null;
+    }
   }
 
   async function reloadLibrary() {
-    if (editing) {
-      deferredReload = true;
-      return;
-    }
-    deferredReload = false;
-    function canPaint() {
-      if (editing) deferredReload = true;
-      return !signal.aborted && !editing;
-    }
-    await Promise.all([
-      refresh(true),
-      showView(['/novels/categories'], ({ items, total }) => {
-        if (!canPaint()) return;
-        if (Number.isSafeInteger(total)) {
-          totalWorks.textContent = '전체 작품 ' + total.toLocaleString('ko-KR') + '개';
-          totalWorks.hidden = false;
-        }
-        categories.hidden = !items.length && !category;
-        categories.replaceChildren(...['', ...items].map(name => el('button', {
-          type: 'button', 'data-category': name, onclick: () => {
-            category = name;
-            refresh().catch(reportError);
-          },
-        }, name || '전체')));
-        updateTabs();
-      }, { signal }),
-      showView(['/novels?recent=true&limit=8'], ({ items }) => {
-        if (!canPaint()) return;
-        recentRoot.replaceChildren();
-        if (!items.length) return;
-        const entries = items.map(item => {
-          let progress = null;
-          if (!item.resume_available) progress = '파일 없음';
-          else if (Number.isFinite(item.progress_pct)) progress = Math.floor(item.progress_pct) + '%';
-          return el('a', { href: item.resume_available ? '/read/' + item.resume_chapter_id : '/novels/' + item.id },
-            el('span', {}, el('strong', {}, item.title), ' · ' + item.resume_filename),
-            el('span', { class: 'recent-detail small muted' }, lastReadTime(item.updated_at),
-              progress ? el('span', { class: 'recent-percent' }, progress) : null));
-        });
-        recentRoot.append(el('h2', {}, '이어 읽기'), el('div', { class: 'recent' }, entries));
-      }, { signal, after }),
-    ]);
+    deferredReload = true;
+    if (!editing) await refresh(true);
   }
 
   let libraryRevision;
@@ -478,13 +644,12 @@ async function shelf(current, signal, commit, after) {
   async function pollScans() {
     if (current !== view || scanButton.disabled) return;
     try {
-      if (!document.hidden && !editing) {
+      if (!document.hidden && !editing && !pendingFilter) {
         const { latest } = await api('/library/status', { signal });
         if (current !== view || scanButton.disabled) return;
         if (latest?.status === 'ok' && latest.revision !== libraryRevision) {
           chapters.clear();
           await reloadLibrary();
-          libraryRevision = latest.revision;
         }
       }
     } catch { /* Retry on the next background check. */ }
@@ -493,10 +658,9 @@ async function shelf(current, signal, commit, after) {
 
   async function rescan() {
     clearTimeout(pollTimer);
-    await scanLibrary(scanButton, signal, async latest => {
+    await scanLibrary(scanButton, signal, async () => {
       chapters.clear();
       await reloadLibrary();
-      libraryRevision = latest?.status === 'ok' ? latest.revision : undefined;
     });
     schedulePoll();
   }
@@ -504,21 +668,35 @@ async function shelf(current, signal, commit, after) {
   window.addEventListener('pagehide', () => clearTimeout(pollTimer), { signal });
   window.addEventListener('pageshow', event => { if (event.persisted) schedulePoll(0); }, { signal });
   signal.addEventListener('abort', () => clearTimeout(pollTimer), { once: true });
-  const initialScan = api('/library/status', { signal }).then(({ latest }) => latest?.status === 'ok' ? latest.revision : undefined)
-    .catch(() => undefined);
   await reloadLibrary();
-  libraryRevision = await initialScan;
   schedulePoll();
 }
 
 const warnings = { duplicate_number: '번호 중복', gap_before: '앞 회차 번호 누락',
   unrecognized_number: '회차 번호 확인 필요', file_too_large: '용량 초과' };
 
+function manualStatus(novel) {
+  if (!novel.manual_enabled) return null;
+  const status = choices('읽기 상태', { auto: '자동', paused: '보류', finished: '완독' }, novel.manual_state);
+  status.onchange = async () => {
+    status.disabled = true;
+    try {
+      await api('/novels/' + novel.id + '/shelf', { method: 'PATCH', body: { status: status.value } });
+      if (status.isConnected) await route({ savedScroll: scrollY });
+    } catch (error) {
+      status.value = novel.manual_state || 'auto';
+      showToast(errorText(error), { error: true });
+    } finally { status.disabled = false; }
+  };
+  return status;
+}
+
 async function book(id, current, signal, commit, after) {
   let novel;
   const reset = iconControl('reset', '읽기 초기화', { disabled: true,
     onclick: event => confirmReadingReset(event.currentTarget, novel) });
   const main = shell({ action: reset });
+  main.classList.add('book-page');
   const summary = el('div', { class: 'book-summary' });
   const list = el('ol', { class: 'chapter-list' });
   const actions = el('div', { class: 'list-paging' });
@@ -538,8 +716,10 @@ async function book(id, current, signal, commit, after) {
       const state = !item.available ? '파일 없음' : item.completed_at ? '읽음' :
         Number.isFinite(item.progress_pct) ? '읽는 중 ' + Math.floor(item.progress_pct) + '%' : '읽지 않음';
       const notes = item.warning?.split(',').filter(Boolean).map(key => warnings[key]).filter(Boolean);
-      const label = item.filename;
-      return el('li', {}, item.available ? el('a', { href: '/read/' + item.id }, label) : el('span', {}, label),
+      const label = chapterTitle(item.filename);
+      return el('li', { class: item.available ? 'chapter-row' : 'chapter-missing' },
+        item.available ? el('a', { href: '/read/' + item.id, class: 'chapter-title' }, label)
+          : el('span', { class: 'chapter-title' }, label),
         el('span', { class: 'chapter-reading small muted', title: notes?.join(' · ') },
           item.updated_at != null && (item.progress_pct != null || item.completed_at != null)
             ? lastReadTime(item.updated_at) : null,
@@ -553,21 +733,34 @@ async function book(id, current, signal, commit, after) {
         error => showToast(errorText(error), { error: true })) }, '다음 목록'));
   }
 
-  await showView(['/novels/' + id, '/novels/' + id + '/chapters?offset=0'], (result, data) => {
+  await showView(['/novels/' + id, '/novels/' + id + '/chapters?offset=0'], async (result, data) => {
     if (current !== view) return;
+    const ready = [];
+    const cover = result.cover ? coverFor(result, ready) : null;
+    await waitForCovers(ready);
+    if (signal.aborted) return;
     novel = result;
+    const visibility = shelfToggle(result, 'hidden');
+    visibility.append(el('span', { class: 'topbar-action-label', 'aria-hidden': 'true' }, visibility.title));
+    reset.before(visibility);
     reset.disabled = !result.has_progress;
     const first = data.items.find(item => item.available);
     const introActions = result.resume_available
-      ? el('a', { class: 'button primary', href: '/read/' + result.resume_chapter_id }, result.resume_filename + ' 이어 읽기')
+      ? el('a', { class: 'button primary', href: '/read/' + result.resume_chapter_id },
+          [resumeLabel(result), '이어 읽기', progressLabel(result.progress_pct)].filter(Boolean).join(' '))
       : first ? el('a', { class: 'button primary', href: '/read/' + first.id }, '첫 회차 읽기') : null;
     const details = [result.author, result.category, result.status, result.chapter_count + '화'].filter(Boolean).join(' · ');
     const lastRead = lastReadTime(result.updated_at);
-    const body = el('div', {}, headline(result.title, details),
+    const intro = headline(result.title, details);
+    intro.append(shelfToggle(result, 'favorite'));
+    const body = el('div', { class: 'book-info' }, intro,
       result.description ? el('p', { class: 'muted book-description' }, result.description) : null,
-      lastRead ? el('p', { class: 'muted small book-last-read' }, '마지막 읽기 ', lastRead) : null,
-      introActions);
-    summary.replaceChildren(...[result.cover ? coverFor(result) : null, body].filter(Boolean));
+      el('div', { class: 'book-stats small muted' },
+        lastRead ? el('span', { class: 'book-last-read' }, '마지막 읽기 ', lastRead) : null,
+        el('span', { class: 'work-total' }, result.reading_state === 'finished' ? '완독' :
+          '전체 ' + progressLabel(result.work_pct))),
+      el('div', { class: 'actions' }, introActions, manualStatus(result)));
+    summary.replaceChildren(...[cover, body].filter(Boolean));
     if (!pageRequest) renderPage(data, 0);
     commit(main);
   }, { signal, after });
@@ -588,9 +781,10 @@ async function route({ savedScroll = 0 } = {}) {
   clearToast();
   const previous = reader;
   if (previous) preferences = previous.preferences;
-  const after = previous ? Promise.race([
+  const flush = previous ? Promise.race([
     previous.writer.flush(true), new Promise(resolve => setTimeout(resolve, 500)),
   ]) : undefined;
+  const after = shelfWrites.size ? Promise.all([flush, ...shelfWrites]) : flush;
   let committed = false;
 
   function commit(content, incoming = null) {
@@ -598,6 +792,13 @@ async function route({ savedScroll = 0 } = {}) {
     committed = true;
     reader?.close();
     reader = incoming;
+    // A fresh reader URL has no parent entries yet.
+    if (incoming?.active && history.state?.depth !== 2) {
+      const url = location.href;
+      history.replaceState({ depth: 0 }, '', '/');
+      history.pushState({ depth: 1 }, '', '/novels/' + incoming.active.novel_id);
+      history.pushState({ depth: 2 }, '', url);
+    }
     app.replaceChildren(content);
     if (!incoming) scrollTo(0, savedScroll);
   }
@@ -654,12 +855,44 @@ async function route({ savedScroll = 0 } = {}) {
   }
 }
 
-function navigate(url) {
+// Browser history mirrors the shelf → book → reader hierarchy. Chapter changes
+// replace the current reader entry, including jumps and bookmark restores.
+let pendingHome;
+function navigate(url, novelId) {
   if (url.href === location.href) return false;
+  const depth = history.state?.depth ?? 0;
+  if (depth === 2 && url.pathname.startsWith('/novels/')) {
+    history.back();
+    return true;
+  }
+  if (url.pathname === '/' && depth > 0) {
+    pendingHome = url;
+    history.go(-depth);
+    return true;
+  }
   history.replaceState({ ...history.state, savedScroll: scrollY }, '');
-  history.pushState(null, '', url.href);
+  if (url.pathname.startsWith('/read/')) {
+    if (depth === 0 && novelId) history.pushState({ depth: 1 }, '', '/novels/' + novelId);
+    history.pushState({ depth: 2 }, '', url.href);
+  } else if (depth === 0 && url.pathname !== '/') {
+    history.pushState({ depth: 1 }, '', url.href);
+  } else {
+    history.replaceState({ depth }, '', url.href);
+  }
   route();
   return true;
+}
+
+function restoreRoute(event) {
+  let savedScroll = event.state?.savedScroll;
+  if (pendingHome) {
+    if (pendingHome.href !== location.href) {
+      history.replaceState({ depth: 0 }, '', pendingHome.href);
+      savedScroll = 0;
+    }
+    pendingHome = null;
+  }
+  route({ savedScroll });
 }
 
 try {
@@ -667,7 +900,13 @@ try {
   setCsrf(me.csrf);
   recoverProgress(me.username);
   history.scrollRestoration = 'manual';
-  addEventListener('popstate', event => route({ savedScroll: event.state?.savedScroll }));
+  if (history.state?.depth == null && !location.pathname.startsWith('/read/')) {
+    const url = location.href;
+    const home = location.pathname === '/';
+    history.replaceState({ depth: 0 }, '', home ? url : '/');
+    if (!home) history.pushState({ depth: 1 }, '', url);
+  }
+  addEventListener('popstate', restoreRoute);
   app.addEventListener('click', event => {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest('a[href]');
@@ -675,7 +914,7 @@ try {
     if (link.pathname === '/' || link.pathname === '/settings' || link.pathname === '/admin/users' ||
         /^\/(read|novels)\/[0-9a-f]{32}$/.test(link.pathname)) {
       event.preventDefault();
-      navigate(new URL(link.href));
+      navigate(new URL(link.href), link.dataset.novel);
     }
   });
   app.addEventListener('submit', event => {
