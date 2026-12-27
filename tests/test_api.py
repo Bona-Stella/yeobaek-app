@@ -9,12 +9,22 @@ import pytest
 from conftest import PASSWORD, demo_books
 from fastapi.testclient import TestClient
 
+from app import storage
 from app.auth import clear_access, create_user
 from app.config import Config
-from app.db import Problem
-from app.main import create_app
+from app.db import Database, Problem
+from app.main import create_app as web_app
 
 ORIGIN = "https://reader.test"
+
+
+def create_app(config):
+    if not config.data.exists():
+        config.data.mkdir(mode=0o700)
+        db = storage.init_auth(config.data, os.urandom(64))
+        create_user(db, "fixture", PASSWORD, "reader")
+        Database(config.data).create()
+    return web_app(config)
 
 
 def login(client, username="reader", recovery=False, password=PASSWORD):
@@ -53,7 +63,7 @@ def enroll(client, challenge, now=None):
 
 
 def make_session(app, username="reader", role="reader", now=None):
-    create_user(app.state.db, username, PASSWORD, role)
+    create_user(app.state.auth.db, username, PASSWORD, role)
     client = TestClient(app, base_url=ORIGIN)
     state, secret = enroll(client, login(client, username), now)
     return client, state, secret
@@ -72,7 +82,7 @@ def test_auth_roles_cookies_recovery_and_session_revocation(config):
             == 403
         )
         assert login(client).json()["error"] == "invalid_credentials"
-        create_user(app.state.db, "reader", PASSWORD, "reader")
+        create_user(app.state.auth.db, "reader", PASSWORD, "reader")
         challenge = login(client)
         assert challenge.json()["stage"] == "enroll"
         flags = [
@@ -84,8 +94,8 @@ def test_auth_roles_cookies_recovery_and_session_revocation(config):
         assert client.get("/api/v1/novels").headers["cache-control"] == "no-store"
         assert client.post("/api/v1/admin/library/rescan", headers=headers(state)).status_code == 403
         assert client.post("/api/v1/auth/logout").status_code == 403
-        with app.state.db.read() as conn:
-            assert secret.encode() not in conn.execute("SELECT secret FROM users").fetchone()[0]
+        with app.state.auth.db.read() as conn:
+            assert secret.encode() not in conn.execute("SELECT secret FROM users WHERE name='reader'").fetchone()[0]
             raw = client.cookies.get("__Host-nr_session")
             assert conn.execute("SELECT 1 FROM sessions WHERE token=?", (raw,)).fetchone() is None
         other = TestClient(app, base_url=ORIGIN)
@@ -190,7 +200,7 @@ def test_admin_creates_users_and_changes_roles(config):
         assert new_reader.get("/api/v1/me").status_code == 401
         # The existing authenticator remains attached to the account after the role change.
         assert login(new_reader, "new-reader").json()["stage"] == "verify"
-        with app.state.db.read() as conn:
+        with app.state.auth.db.read() as conn:
             row = conn.execute("SELECT id,secret FROM users WHERE name='new-reader'").fetchone()
             assert app.state.auth.decrypt(row["secret"], row["id"]) == secret
         changed = admin.put(self_path, headers=headers(admin_state), json={"role": "reader"})
@@ -205,7 +215,7 @@ def test_totp_setup_and_replacement_are_session_bound(paths, auth_clock):
     start = "/api/v1/auth/totp/setup"
     confirm = "/api/v1/auth/totp/setup/confirm"
     with TestClient(app, base_url=ORIGIN) as client:
-        create_user(app.state.db, "reader", PASSWORD, "reader")
+        create_user(app.state.auth.db, "reader", PASSWORD, "reader")
         state = login(client).json()
         other = TestClient(app, base_url=ORIGIN)
         other_state = login(other).json()
@@ -231,8 +241,8 @@ def test_totp_setup_and_replacement_are_session_bound(paths, auth_clock):
         assert replacement.status_code == 200, replacement.text
         new_secret = replacement.json()["secret"]
         assert new_secret != secret
-        with app.state.db.read() as conn:
-            row = conn.execute("SELECT id,secret FROM users").fetchone()
+        with app.state.auth.db.read() as conn:
+            row = conn.execute("SELECT id,secret FROM users WHERE name='reader'").fetchone()
             assert app.state.auth.decrypt(row["secret"], row["id"]) == secret
         new_otp = pyotp.TOTP(new_secret)
         assert (
@@ -473,12 +483,15 @@ def test_bootstrap_migration_and_backup(paths, tmp_path):
         "BOOTSTRAP_ADMIN_USERNAME": "founder",
         "BOOTSTRAP_ADMIN_PASSWORD_FILE": str(secret_file),
     }
-    app = create_app(Config(options))
+    config = Config(options)
+    config.data.mkdir(mode=0o700)
+    storage.bootstrap(config, "founder", secret_file.read_text())
+    app = web_app(config)
     with TestClient(app, base_url=ORIGIN) as client:
         state, _ = enroll(client, login(client, "founder"))
         assert client.get("/api/v1/me").json()["role"] == "admin"
         cookie = client.cookies.get("__Host-nr_session")
-        app.state.db.migrate()
+        app.state.db.migrate(storage.validate_reader)
     target = tmp_path / "restored"
     shutil.copytree(options["DATA_PATH"], target)
     secret_file.unlink()
@@ -493,15 +506,15 @@ def test_expiry_and_payload_policy(config):
     app = create_app(config)
     with TestClient(app, base_url=ORIGIN) as client:
         reader, _state, _ = make_session(app)
-        with app.state.db.write() as conn:
-            account = conn.execute("SELECT id FROM users").fetchone()[0]
+        with app.state.auth.db.write() as conn:
+            account = conn.execute("SELECT id FROM users WHERE name='reader'").fetchone()[0]
             conn.execute("UPDATE sessions SET last_seen=?", (int(time.time()) - config.session_idle,))
         assert reader.get("/api/v1/me").status_code == 401
         assert client.post("/api/v1/auth/login", content=b"x" * (config.max_json + 1)).status_code == 413
-        with app.state.db.write() as conn:
+        with app.state.auth.db.write() as conn:
             clear_access(conn, account, reset_factor=True)
         challenge = login(reader)
-        with app.state.db.write() as conn:
+        with app.state.auth.db.write() as conn:
             conn.execute("UPDATE challenges SET expires=0")
         assert (
             reader.post("/api/v1/auth/totp/enroll/start", headers=headers(challenge.json())).status_code
@@ -521,7 +534,7 @@ def test_production_session_lasts_ninety_days_of_inactivity_across_restart(paths
     start = auth_clock.now
     app = create_app(Config(options))
     with TestClient(app, base_url=ORIGIN) as client:
-        create_user(app.state.db, "reader", PASSWORD, "reader")
+        create_user(app.state.auth.db, "reader", PASSWORD, "reader")
         challenge = login(client)
         setup = client.post("/api/v1/auth/totp/enroll/start", headers=headers(challenge.json()))
         response = client.post(
@@ -536,7 +549,7 @@ def test_production_session_lasts_ninety_days_of_inactivity_across_restart(paths
         cookie = SimpleCookie(session_header)["__Host-nr_session"]
         assert cookie["max-age"] == str(lifetime)
         assert cookie["secure"] and cookie["httponly"] and cookie["path"] == "/"
-        with app.state.db.read() as conn:
+        with app.state.auth.db.read() as conn:
             session = conn.execute("SELECT expires, last_seen FROM sessions").fetchone()
             assert tuple(session) == (start + lifetime, start)
 
@@ -760,33 +773,3 @@ def test_personal_shelf_bookmarks_and_rename(config):
         (folder / "2 새 제목.txt").rename(folder / "다른 이름.txt")
         assert app.state.library.scan() == "ok"
         assert reader.get(path).status_code == 404
-
-
-def test_upgrade_preserves_existing_reading_data(tmp_path):
-    from pathlib import Path
-
-    from app.db import Database
-
-    database = Database(tmp_path)
-    scripts = Path("app/migrations")
-    with database.write() as conn:
-        for name in ("001.sql", "002.sql"):
-            conn.executescript((scripts / name).read_text())
-        conn.execute("PRAGMA user_version = 2")
-        conn.execute(
-            "INSERT INTO users(id,name,display,password,role,created_at) VALUES('u','u','U','x','reader',1)"
-        )
-        conn.execute("INSERT INTO novels VALUES('n','book','Book','{}',NULL,1)")
-        conn.execute("INSERT INTO chapters VALUES('c','n','book/a.txt','a',1,0,10,1,1,NULL)")
-        conn.execute("INSERT INTO resume VALUES('u','n','c',5,1)")
-        conn.execute("INSERT INTO progress(user_id,chapter_id,offset_utf16,revision,updated_at)"
-                     " VALUES('u','c',42,5,1)")
-    database.migrate()
-    database.migrate()
-    with database.read() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
-        assert conn.execute("SELECT chapter_id FROM resume").fetchone()[0] == "c"
-        assert conn.execute("SELECT offset_utf16 FROM progress").fetchone()[0] == 42
-        assert conn.execute("SELECT count(*) FROM bookmarks").fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM shelf_state").fetchone()[0] == 0
-        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

@@ -53,7 +53,11 @@ def smoke(source, staging):
     client = httpx.Client(base_url=origin, timeout=8)
     auth = None
     try:
-        command("up", "-d", "--build", "--wait")
+        command("build", service)
+        command("run", "--rm", "--no-deps", service, "python", "-m", "app.cli", "db", "bootstrap",
+                "--username", "smoke", "--password-file", "/novels/.fixture-password")
+        command("up", "-d", "--wait")
+        assert run("cat", "/app/deployment.json") == (source / "app/deployment.json").read_text().strip()
         assert client.get("/readyz").json() == {"ok": True}
         assert run("id", "-u") == str(uid)
         container = command("ps", "-q", service, capture=True)
@@ -70,19 +74,6 @@ def smoke(source, staging):
         assert inspect.startswith("true ") and "/novels:false" in inspect and "/custom:false" in inspect
         assert "/data:true" in inspect
         assert client.get("/api/v1/novels").status_code == 401
-        run(
-            "python",
-            "-m",
-            "app.cli",
-            "users",
-            "create",
-            "--username",
-            "smoke",
-            "--role",
-            "admin",
-            "--password-file",
-            "/novels/.fixture-password",
-        )
         nonce = client.get("/api/v1/auth/nonce").json()["csrf"]
         auth = post(client, "auth/login", nonce, {"username": "smoke", "password": PASSWORD})
         enrollment = post(client, "auth/totp/enroll/start", auth["csrf"])

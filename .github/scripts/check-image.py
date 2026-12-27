@@ -7,7 +7,7 @@ import tarfile
 from pathlib import PurePosixPath
 
 APP_FILES = re.compile(
-    r"(?:requirements\.txt|app/[a-z_]+\.py|app/migrations/\d{3}\.sql|"
+    r"(?:requirements\.txt|app/[a-z_]+\.py|app/deployment\.json|app/migrations/(?:(?:auth|reader)/)?\d{3}\.sql|"
     r"app/templates/[a-z-]+\.html|app/static/[a-z-]+\.(?:js|css|webmanifest)|"
     r"app/static/icons/yeobaek-(?:180|192|512|maskable-512|1024)\.png|"
     r"app/static/fonts/noto-(?:sans|serif)-kr-(?:400\.woff2|OFL\.txt))"

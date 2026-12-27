@@ -26,11 +26,12 @@ novels/
 ```
 
 ```sh
-docker compose up -d --build --wait
-docker compose exec novel-reader python -m app.cli users create --username admin --role admin
+docker compose build novel-reader
+docker compose run --rm novel-reader python -m app.cli db bootstrap --username admin
+docker compose up -d --wait
 ```
 
-CLI가 비밀번호를 숨김 입력으로 받습니다. [로컬 Reader](http://127.0.0.1:8080)에 접속해 로그인하고 인증 앱에서 QR을 등록합니다. 첫 등록에서 표시한 복구 코드 10개를 안전한 장소에 저장합니다. 서버 시간은 OS의 NTP 동기화를 사용합니다.
+위 절차는 빈 데이터 디렉터리에서 최초 설치할 때만 사용합니다. 기존 설치는 [통합 DB 분리 절차](docs/server-handoff.md)를 따르세요. CLI가 비밀번호를 숨김 입력으로 받습니다. [로컬 Reader](http://127.0.0.1:8080)에 접속해 로그인하고 인증 앱에서 QR을 등록합니다. 첫 등록에서 표시한 복구 코드 10개를 안전한 장소에 저장합니다. 서버 시간은 OS의 NTP 동기화를 사용합니다.
 
 ## 사용
 
@@ -112,4 +113,4 @@ RUN_BROWSER_TESTS=1 pytest -q
 PYTHONPATH=. python tests/compose_smoke.py
 ```
 
-버전은 0.3.0이며 정식 출시 전 사용 버전입니다. 보호된 main의 검증을 통과한 Linux AMD64 이미지는 GHCR에 게시합니다. [CI와 이미지 게시](docs/image-publication.md)를 참고하세요. 공개 운영 전 실제 HTTPS와 대상 실기기에서 검증이 필요합니다. 소스 공개 라이선스와 배포 이름은 배포 시 확정합니다. [의존성 라이선스 확인 범위](docs/dependencies.md)
+버전은 0.3.1이며 정식 출시 전 사용 버전입니다. 보호된 main의 검증을 통과한 Linux AMD64 이미지는 GHCR에 게시합니다. [CI와 이미지 게시](docs/image-publication.md)를 참고하세요. 공개 운영 전 실제 HTTPS와 대상 실기기에서 검증이 필요합니다. 소스 공개 라이선스와 배포 이름은 배포 시 확정합니다. [의존성 라이선스 확인 범위](docs/dependencies.md)
