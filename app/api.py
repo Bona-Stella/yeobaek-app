@@ -293,7 +293,10 @@ def reset_novel_reading(novel_id: Id, request: Request, user: WriteUser):
 def reset_all_reading(request: Request, user: WriteUser):
     user_id = user["id"]
     with request.app.state.db.write() as conn:
-        conn.execute("UPDATE users SET reading_epoch=reading_epoch+1 WHERE id=?", (user_id,))
+        conn.execute(
+            "INSERT INTO reading_epochs VALUES(?,1) ON CONFLICT(id) DO UPDATE SET reading_epoch=reading_epoch+1",
+            (user_id,),
+        )
         conn.execute("DELETE FROM novel_reading_epochs WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM progress WHERE user_id=?", (user_id,))
         conn.execute("UPDATE shelf_state SET status=NULL, hidden=0 WHERE user_id=?", (user_id,))
@@ -418,8 +421,8 @@ def progress_data(conn, user, chapter_id):
         "p.paragraph_offset_utf16,p.context_before,p.context_after,p.progress_pct,p.completed_at,"
         "COALESCE(p.revision,0) chapter_revision,COALESCE(r.revision,0) novel_revision,"
         "r.chapter_id resume_chapter_id,p.updated_at,"
-        "u.reading_epoch || ':' || COALESCE(epoch.epoch,0) reading_epoch "
-        "FROM chapters c JOIN users u ON u.id=? "
+        "COALESCE(e.reading_epoch,0) || ':' || COALESCE(epoch.epoch,0) reading_epoch "
+        "FROM chapters c CROSS JOIN (SELECT ? AS id) u LEFT JOIN reading_epochs e ON e.id=u.id "
         "LEFT JOIN progress p ON c.id=p.chapter_id AND p.user_id=u.id "
         "LEFT JOIN resume r ON c.novel_id=r.novel_id AND r.user_id=u.id "
         "LEFT JOIN novel_reading_epochs epoch ON epoch.user_id=u.id AND epoch.novel_id=c.novel_id "

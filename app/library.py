@@ -256,7 +256,8 @@ class Events(FileSystemEventHandler):
 
 
 class Library:
-    def __init__(self, config, db):
+    def __init__(self, config, db, maintenance=None):
+        self.maintenance = maintenance
         self.config = config
         self.db = db
         self.scanning = threading.Lock()
@@ -333,6 +334,8 @@ class Library:
                     self.due = self.pending_scan = None
             try:
                 self.scan(run_id, blocking=True)
+                if self.maintenance:
+                    self.maintenance()
             except (sqlite3.Error, OSError):
                 log.error("library_scan_failed")
             next_scan = time.monotonic() + self.config.scan_interval
@@ -548,13 +551,6 @@ class Library:
                     "DELETE FROM scans WHERE id IN "
                     "(SELECT id FROM scans ORDER BY finished_at DESC, rowid DESC LIMIT -1 OFFSET 30)"
                 )
-                now = int(time.time())
-                conn.execute(
-                    "DELETE FROM sessions WHERE expires<=? OR last_seen<=?",
-                    (now, now - self.config.session_idle),
-                )
-                conn.execute("DELETE FROM challenges WHERE expires<=?", (now,))
-                conn.execute("DELETE FROM rates WHERE expires<=?", (now,))
             self.ready = status == "ok"
             log.info("library_scan status=%s novels=%d chapters=%d", status, novel_count, chapter_count)
             return status

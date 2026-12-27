@@ -12,10 +12,9 @@ from conftest import PASSWORD, demo_books
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-from app.auth import create_user
 from app.config import Config
-from app.db import Database
 from app.main import create_app
+from app.storage import bootstrap
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_BROWSER_TESTS") != "1",
@@ -39,9 +38,8 @@ def server(paths):
             }
         )
         demo_books(config.library)
-        db = Database(config.data)
-        db.migrate()
-        create_user(db, "browser", PASSWORD, "admin")
+        config.data.mkdir(mode=0o700)
+        bootstrap(config, "browser", PASSWORD)
         app = create_app(config)
         app.state.library.scan()
         worker = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False, proxy_headers=False))

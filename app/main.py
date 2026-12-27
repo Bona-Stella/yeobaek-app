@@ -1,5 +1,7 @@
+import hashlib
 import json
 import logging
+import os
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager
@@ -16,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 
-from . import api, auth
+from . import api, auth, storage
 from .config import Config
 from .db import Database, Problem
 from .library import Library
@@ -130,10 +132,11 @@ def create_app(config=None):
     library = Library(config, db)
 
     def startup(app):
-        fresh_database = not db.path.exists()
-        db.migrate()
-        app.state.auth = auth.Auth(config, db)
-        auth.bootstrap(config, db, fresh_database)
+        os.umask(0o077)
+        key = storage.verify_auth(config.data)
+        storage.verify_reader(config.data)
+        app.state.auth = auth.Auth(config, Database(config.data, "auth"), key)
+        library.maintenance = app.state.auth.expire
         library.start()
 
     @asynccontextmanager
@@ -182,9 +185,13 @@ def create_app(config=None):
 
     @app.get("/readyz")
     def ready():
-        with db.read() as conn:
-            conn.execute("SELECT 1 FROM novels LIMIT 1").fetchone()
-        return JSONResponse({"ok": library.ready}, 200 if library.ready else 503)
+        try:
+            key = storage.verify_auth(config.data, full=False)
+            storage.verify_reader(config.data, full=False)
+            ready = library.ready and hashlib.sha256(key).digest() == app.state.auth.key_fingerprint
+        except (sqlite3.Error, OSError, storage.StorageError):
+            ready = False
+        return JSONResponse({"ok": ready}, 200 if ready else 503)
 
     @app.get("/login")
     def login(request: Request):

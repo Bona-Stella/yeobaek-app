@@ -77,10 +77,6 @@ class Config:
         self.session_life = integer("SESSION_LIFETIME", 604800)
         self.session_idle = integer("SESSION_IDLE_TIMEOUT", 86400, maximum=self.session_life)
         self.challenge_life = integer("AUTH_CHALLENGE_TTL", 300, maximum=900)
-        self.bootstrap_user = env.get("BOOTSTRAP_ADMIN_USERNAME", "")
-        self.bootstrap_file = env.get("BOOTSTRAP_ADMIN_PASSWORD_FILE", "")
-        if bool(self.bootstrap_user) != bool(self.bootstrap_file):
-            raise ValueError("Both bootstrap settings are required")
         self.rates = {
             "login-ip": (integer("LOGIN_IP_MAX_ATTEMPTS", 20), integer("LOGIN_RATE_WINDOW", 300)),
             "login": (integer("LOGIN_MAX_ATTEMPTS", 5), integer("LOGIN_RATE_WINDOW", 300)),

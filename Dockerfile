@@ -13,6 +13,7 @@ RUN apk add --no-cache --upgrade sqlite-libs \
     && python -m pip uninstall --yes setuptools pip \
     && rm -rf /usr/local/lib/python3.13/ensurepip /tmp/build.txt
 COPY app ./app
+COPY app/deployment.json /app/deployment.json
 USER 1000:1000
 EXPOSE 8080
 CMD ["python", "-m", "app"]

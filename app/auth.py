@@ -78,55 +78,24 @@ def insert_user(conn, name, display, encoded, role):
     return user_id
 
 
-def bootstrap(config, db, fresh_database):
-    if not config.bootstrap_user or not fresh_database:
-        return
-    fd = os.open(config.bootstrap_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def read_key(directory):
+    path = directory / "auth.key"
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o007:
-            raise RuntimeError("Bootstrap secret must be a private regular file")
-        password = source.read(1027).decode("utf-8").removesuffix("\n").removesuffix("\r")
-    create_user(db, config.bootstrap_user, password, "admin", fresh_only=True)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise RuntimeError("Authentication key must be a 0600 regular file")
+        key = source.read(65)
+    if len(key) != 64:
+        raise RuntimeError("Invalid authentication key")
+    return key
 
 
-class Auth:
-    def __init__(self, config, db):
-        self.config = config
-        self.db = db
-        path = config.data / "auth.key"
-        if not path.exists():
-            with db.read() as conn:
-                encrypted = conn.execute(
-                    "SELECT EXISTS(SELECT 1 FROM users WHERE secret IS NOT NULL) OR "
-                    "EXISTS(SELECT 1 FROM challenges WHERE pending IS NOT NULL) OR "
-                    "EXISTS(SELECT 1 FROM sessions)"
-                ).fetchone()[0]
-            if encrypted:
-                raise RuntimeError("Authentication key is missing from existing data")
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            with os.fdopen(fd, "wb") as out:
-                out.write(secrets.token_bytes(64))
-                out.flush()
-                os.fsync(out.fileno())
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
-                raise RuntimeError("Authentication key must be a 0600 regular file")
-            key = source.read(65)
-        if len(key) != 64:
-            raise RuntimeError("Invalid authentication key")
+class Factors:
+    def __init__(self, key):
         self.aead = AESGCM(key[:32])
+        self.key_fingerprint = hashlib.sha256(key).digest()
         self.mac = key[32:]
-        self.dummy = hasher.hash(token())
-
-    def signed(self, purpose, value):
-        return hmac.new(self.mac, f"{purpose}:{value}".encode(), "sha256").hexdigest()
 
     def encrypt(self, value, user_id):
         nonce = secrets.token_bytes(12)
@@ -136,6 +105,25 @@ class Auth:
         if value[0] != 1:
             raise RuntimeError("Unknown key version")
         return self.aead.decrypt(value[1:13], value[13:], user_id.encode()).decode()
+
+
+class Auth(Factors):
+    def __init__(self, config, db, key):
+        super().__init__(key)
+        self.config = config
+        self.db = db
+        self.dummy = hasher.hash(token())
+
+    def expire(self):
+        now = int(time.time())
+        with self.db.write() as conn:
+            conn.execute("DELETE FROM sessions WHERE expires<=? OR last_seen<=?",
+                         (now, now - self.config.session_idle))
+            conn.execute("DELETE FROM challenges WHERE expires<=?", (now,))
+            conn.execute("DELETE FROM rates WHERE expires<=?", (now,))
+
+    def signed(self, purpose, value):
+        return hmac.new(self.mac, f"{purpose}:{value}".encode(), "sha256").hexdigest()
 
     def cookie(self, kind):
         prefix = "__Host-" if self.config.secure else ""
@@ -359,7 +347,7 @@ def list_users(
     offset: int = Query(0, ge=0, le=1_000_000),
 ):
     require_admin(user)
-    with request.app.state.db.read() as conn:
+    with request.app.state.auth.db.read() as conn:
         rows = conn.execute(
             "SELECT id,display AS username,role,enabled FROM users ORDER BY name LIMIT 51 OFFSET ?", (offset,)
         ).fetchall()
@@ -385,7 +373,7 @@ def add_user(body: NewUser, request: Request, user: Annotated[object, Depends(wr
     finally:
         hash_slots.release()
     try:
-        with request.app.state.db.write() as conn:
+        with request.app.state.auth.db.write() as conn:
             admin_account(conn, request, user)
             user_id = insert_user(conn, name, body.username.strip(), encoded, body.role)
     except sqlite3.IntegrityError as error:
@@ -404,7 +392,7 @@ def set_user_role(
     user: Annotated[object, Depends(write_user)],
 ):
     require_admin(user)
-    with request.app.state.db.write() as conn:
+    with request.app.state.auth.db.write() as conn:
         admin_account(conn, request, user)
         target = conn.execute("SELECT role,enabled FROM users WHERE id=?", (user_id,)).fetchone()
         if target is None:
