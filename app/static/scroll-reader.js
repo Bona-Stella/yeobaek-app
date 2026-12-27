@@ -1,5 +1,5 @@
 import { el } from './api.js';
-import { lineNode, precedingBoundary } from './text-model.js';
+import { chapterTitle, lineNode, precedingBoundary } from './text-model.js';
 
 function readingY() { return Math.round((visualViewport?.height ?? innerHeight) * .2); }
 
@@ -28,7 +28,7 @@ export class ScrollReader {
     this.closed = false;
     this.chunkNodes = new Map();
     this.node = el('article', { class: 'scroll-chapter', 'data-chapter': model.id },
-      el('h2', {}, model.filename));
+      el('h2', {}, chapterTitle(model.filename)));
     stage.replaceChildren(el('div', { class: 'scroll-strip' }, this.node));
     for (let index = 0; index < model.lines.length; index += 80) {
       const lines = model.lines.slice(index, index + 80);
@@ -117,7 +117,7 @@ export class ScrollReader {
       const rect = part.group.getBoundingClientRect();
       if (rect.bottom >= -950 && rect.top < innerHeight + 950) this.mountChunk(part);
     }
-    this.chromeY = Math.max(0, scrollY);
+    this.chromeY = this.scrollPosition();
   }
 
   anchor() {
@@ -138,12 +138,17 @@ export class ScrollReader {
     return { model: this.model, offset: this.model.length };
   }
 
+  scrollPosition() {
+    // Ignore elastic overscroll when determining the reading direction.
+    return Math.max(0, Math.min(scrollY, document.documentElement.scrollHeight - innerHeight));
+  }
+
   update() {
     this.frame = 0;
     if (this.closed || this.suppressed) return;
-    const y = Math.max(0, scrollY);
-    if (y <= 5 || Math.abs(y - this.chromeY) >= 24) {
-      this.callbacks.chrome(y > 5 && y > this.chromeY);
+    const y = this.scrollPosition();
+    if (Math.abs(y - this.chromeY) >= 24) {
+      this.callbacks.chrome(y > this.chromeY);
       this.chromeY = y;
     }
     this.callbacks.position(this.anchor());

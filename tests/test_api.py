@@ -352,6 +352,9 @@ def test_revision_ownership_and_scan_preservation(config):
         first, second = [value["id"] for value in chapters["items"]]
         assert chapters["next_offset"] == 2
         content = reader.get(f"/api/v1/chapters/{first}/content").json()
+        combined = reader.get(f"/api/v1/chapters/{first}/content?include_chapter=true").json()
+        assert combined.pop("chapter") == reader.get(f"/api/v1/chapters/{first}").json()
+        assert combined == content
         assert '<img onerror="example">' in content["lines"][4]["text"]
         progress = f"/api/v1/progress/{first}"
         assert admin.get(progress).json()["offset_utf16"] is None
@@ -593,6 +596,12 @@ def test_categories_search_and_cover_selection(config):
         assert client.get("/api/v1/novels/categories").status_code == 401
         reader, _, _ = make_session(app)
         assert reader.get("/api/v1/novels/categories").json() == {"items": ["무협"], "total": 2}
+        combined = reader.get("/api/v1/novels?include_shelf=true").json()
+        summary = combined.pop("shelf")
+        assert summary.pop("manual_enabled") is False
+        assert summary.pop("revision") == reader.get("/api/v1/library/status").json()["latest"]["revision"]
+        assert summary == {"items": ["무협"], "total": 2}
+        assert combined == reader.get("/api/v1/novels").json()
         result = reader.get("/api/v1/novels", params={"q": "ＡＬＢＡ", "category": "무협"}).json()["items"]
         assert len(result) == 1 and result[0]["category"] == "무협"
         assert reader.get("/api/v1/novels", params={"q": "달빛", "category": "음악"}).json()["items"] == []
@@ -678,3 +687,106 @@ def test_reset_reading_preserves_other_users_and_rejects_stale_writes(config):
             assert other.get(route).json()["offset_utf16"] == 1
         assert len(other.get("/api/v1/novels?recent=true").json()["items"]) == 2
         assert len(reader.get("/api/v1/novels").json()["items"]) == 2
+
+
+def test_automatic_completion_is_personal(config):
+    demo_books(config.library)
+    app = create_app(config)
+    with TestClient(app, base_url=ORIGIN):
+        app.state.library.scan()
+        reader, state, _ = make_session(app)
+        other, _, _ = make_session(app, "second")
+        auth = headers(state)
+        novels = "/api/v1/novels"
+        single = reader.get(novels + "?q=한").json()["items"][0]
+        assert single["reading_state"] == "unread"
+        one = novels + "/" + single["id"]
+        only_chapter = reader.get(one + "/jump?episode=1").json()["id"]
+        assert reader.post(
+            f"/api/v1/progress/{only_chapter}/completion",
+            json={"completed": True, "expected_chapter_revision": 0},
+            headers=auth,
+        ).is_success
+        assert reader.get(one).json()["reading_state"] == "finished"
+        assert other.get(one).json()["reading_state"] == "unread"
+
+
+def test_personal_shelf_bookmarks_and_rename(config):
+    demo_books(config.library)
+    app = create_app(config)
+    with TestClient(app, base_url=ORIGIN):
+        app.state.library.scan()
+        reader, state, _ = make_session(app)
+        other, _, _ = make_session(app, "second")
+        auth = headers(state)
+        novels = "/api/v1/novels"
+        book = reader.get(novels + "?q=달빛").json()["items"][0]
+        base = novels + "/" + book["id"]
+        chapter = reader.get(base + "/jump?episode=2").json()["id"]
+        assert reader.get(base + "/jump?episode=15").status_code == 404
+        path = f"/api/v1/chapters/{chapter}"
+        meta = reader.get(path).json()
+        mark = {"content_version": meta["content_version"], "offset_utf16": 4}
+        progress = mark | {"expected_chapter_revision": 0, "expected_novel_revision": 0}
+        assert reader.put("/api/v1/progress/" + chapter, json=progress, headers=auth).is_success
+        assert reader.get(base).json()["work_pct"] > 0
+        for _ in range(2):
+            assert reader.post(path + "/bookmarks", json=mark, headers=auth).status_code == 204
+        marks = reader.get(base + "/bookmarks").json()["items"]
+        assert len(marks) == 1 and marks[0]["offset_utf16"] == 4
+        assert not other.get(base + "/bookmarks").json()["items"]
+        deletion = "/api/v1/bookmarks/" + marks[0]["id"]
+        other.delete(deletion, headers=headers(other.get("/api/v1/me").json()))
+        assert reader.get(base + "/bookmarks").json()["items"] == marks
+        options = {"hidden": True, "favorite": True}
+        assert reader.patch(base + "/shelf", json=options, headers=auth).status_code == 204
+        assert not reader.get(novels + "?recent=true").json()["items"]
+        filtered = novels + "?favorites=true&reading=reading&sort=added"
+        assert reader.get(filtered).json()["items"][0]["id"] == book["id"]
+        assert not other.get(filtered).json()["items"]
+        assert reader.patch(base + "/shelf", json={"status": "finished"}, headers=auth).status_code == 422
+        assert reader.get(base).json()["reading_state"] == "reading"
+        assert reader.patch(base + "/shelf", json={"status": "auto", "hidden": False}, headers=auth).is_success
+        assert reader.get(base).json()["reading_state"] == "reading"
+        folder = config.library / "달빛 도서관"
+        (folder / "2.txt").rename(folder / "2 새 제목.txt")
+        assert app.state.library.scan() == "ok"
+        assert reader.get(path).json()["filename"] == "2 새 제목.txt"
+        assert reader.get(base).json()["resume_chapter_id"] == chapter
+        assert reader.get(base + "/bookmarks").json()["items"] == marks
+        assert reader.delete(deletion, headers=auth).status_code == 204
+        assert not reader.get(base + "/bookmarks").json()["items"]
+        shutil.copyfile(folder / "2 새 제목.txt", folder / "복제.txt")
+        (folder / "2 새 제목.txt").rename(folder / "다른 이름.txt")
+        assert app.state.library.scan() == "ok"
+        assert reader.get(path).status_code == 404
+
+
+def test_upgrade_preserves_existing_reading_data(tmp_path):
+    from pathlib import Path
+
+    from app.db import Database
+
+    database = Database(tmp_path)
+    scripts = Path("app/migrations")
+    with database.write() as conn:
+        for name in ("001.sql", "002.sql"):
+            conn.executescript((scripts / name).read_text())
+        conn.execute("PRAGMA user_version = 2")
+        conn.execute(
+            "INSERT INTO users(id,name,display,password,role,created_at) VALUES('u','u','U','x','reader',1)"
+        )
+        conn.execute("INSERT INTO novels VALUES('n','book','Book','{}',NULL,1)")
+        conn.execute("INSERT INTO chapters VALUES('c','n','book/a.txt','a',1,0,10,1,1,NULL)")
+        conn.execute("INSERT INTO resume VALUES('u','n','c',5,1)")
+        conn.execute("INSERT INTO progress(user_id,chapter_id,offset_utf16,revision,updated_at)"
+                     " VALUES('u','c',42,5,1)")
+    database.migrate()
+    database.migrate()
+    with database.read() as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("SELECT chapter_id FROM resume").fetchone()[0] == "c"
+        assert conn.execute("SELECT offset_utf16 FROM progress").fetchone()[0] == 42
+        assert conn.execute("SELECT count(*) FROM bookmarks").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM shelf_state").fetchone()[0] == 0
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

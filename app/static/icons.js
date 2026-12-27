@@ -1,6 +1,13 @@
 import { el } from './api.js';
 
 const paths = {
+  filters: 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
+  title: 'M3 6h11M3 12h8M3 18h5M18 5v14m-3-3 3 3 3-3',
+  recent: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+  added: 'M6 3v4m12-4v4M3 10h18M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM12 13v5m-2.5-2.5h5',
+  check: 'M4 12l5 5L20 6',
+  star: 'M12 2.8l2.85 5.84 6.45.93-4.67 4.54 1.1 6.42L12 17.5l-5.73 3.03 1.1-6.42L2.7 9.57l6.45-.93Z',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   search: 'M21 21l-4.3-4.3M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z',
   refresh: 'M20 4v5h-5M20 9a8.5 8.5 0 1 0 .2 6',
   scan: 'M8 4H4v4m12-4h4v4m0 8v4h-4M4 16v4h4M7 12h10',
@@ -11,7 +18,7 @@ const paths = {
   library: 'M4 4h4v16H4zm6 0h4v16h-4zm6 2 3-.7 3.5 14-3 .8z',
 };
 
-export function iconControl(icon, label, attrs = {}) {
+export function iconSvg(icon) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
@@ -19,8 +26,12 @@ export function iconControl(icon, label, attrs = {}) {
   const path = document.createElementNS(ns, 'path');
   path.setAttribute('d', paths[icon]);
   svg.append(path);
+  return svg;
+}
+
+export function iconControl(icon, label, attrs = {}) {
   return el(attrs.href ? 'a' : 'button', {
     ...(attrs.href ? {} : { type: 'button' }), ...attrs,
     class: attrs.href ? 'button icon-control' : 'icon-control', 'aria-label': label, title: label,
-  }, svg);
+  }, iconSvg(icon));
 }

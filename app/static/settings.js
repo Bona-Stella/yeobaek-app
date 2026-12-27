@@ -8,7 +8,7 @@ const groups = [
   ['읽기 화면', [
     ['mode', '기기 공통 보기', modes],
     ['device', '이 기기에서만 보기', { default: '기기 공통 설정 사용', ...modes }],
-    ['theme', '테마', { dark: '어둡게', light: '밝게' }],
+    ['theme', '테마', { dark: '어둡게', light: '밝게', black: 'OLED 블랙' }],
   ]],
   ['글자와 여백', [
     ['font', '글꼴', { serif: '명조', sans: '고딕', custom: '사용자 글꼴' }],
@@ -56,6 +56,32 @@ function setDeviceSetting(key, username, value) {
     if (value) localStorage.setItem(name, value);
     else localStorage.removeItem(name);
   } catch { /* Keep the choice for this open tab if storage is unavailable. */ }
+}
+
+const profiles = {
+  day: { theme: 'light', font_size: 18, line_height: 1.6 },
+  night: { theme: 'dark', font_size: 19, line_height: 1.7 },
+  sleep: { theme: 'black', font_size: 21, line_height: 1.8 },
+};
+const appearance = ['theme', 'font', 'font_size', 'line_height', 'letter_spacing', 'padding', 'vertical_padding',
+  'bubbles', 'tails'];
+const personal = [
+  ['awake', '화면 꺼짐 방지'], ['episode', '현재 회차'], ['percent', '진행률'], ['clock', '현재 시간'],
+  ['battery', '배터리 잔량'], ['remaining', '남은 페이지'], ['minutes', '예상 남은 시간'],
+];
+const deviceKeys = new Set(['device', 'motion', ...personal.map(([key]) => key)]);
+
+export function readerOptions(username) {
+  return Object.fromEntries(personal.map(([key]) => [key, deviceSetting(key, username, '') === 'on']));
+}
+
+export function localAppearance(settings, username, name = deviceSetting('profile', username, 'common')) {
+  if (!Object.hasOwn(profiles, name)) return settings;
+  let saved;
+  try { saved = JSON.parse(deviceSetting('profile-' + name, username, '{}')); } catch { saved = {}; }
+  const values = { ...settings, ...profiles[name] };
+  for (const key of appearance) if (Object.hasOwn(saved ?? {}, key)) values[key] = saved[key];
+  return values;
 }
 
 export function deviceMode(settings, username) {
@@ -136,7 +162,8 @@ export function settingsDialog(background, initial, username, onChange, opener, 
     onChange(state);
   } }, '이 기기에서 효과 켜기');
   const restore = el('button', { type: 'button', onclick: () => {
-    fill(defaults, 'default', 'system');
+    profile.value = 'common';
+    fill(defaults, 'default', 'system', {});
     showToast('기본값을 불러왔습니다. 저장하면 적용됩니다.', { host: panel });
   } }, '기본값 복원');
   const currentMotion = pageMotion(state.settings, username);
@@ -148,6 +175,28 @@ export function settingsDialog(background, initial, username, onChange, opener, 
   const sections = groups.map(([label, fields]) => el('section', { class: 'settings-group' },
     el('h3', {}, label), label === '책장 넘김' ? motionInfo : null,
     el('div', { class: 'settings-fields' }, fields.map(makeField))));
+  const profile = el('select', { 'aria-label': '독서 프리셋' },
+    ...Object.entries({ common: '공통 설정', day: '주간', night: '야간', sleep: '취침' })
+      .map(([key, name]) => el('option', { value: key }, name)));
+  profile.value = deviceSetting('profile', username, 'common');
+  profile.addEventListener('change', () => {
+    const chosen = localAppearance(state.settings, username, profile.value);
+    for (const key of appearance) controls.get(key).write(chosen[key]);
+  });
+  sections[0].querySelector('.settings-fields').prepend(el('label', { class: 'field' }, '독서 프리셋', profile));
+  sections[0].append(el('p', { class: 'small muted' },
+    '주간·야간·취침의 글자, 여백, 말풍선, 테마는 이 기기에 따로 저장됩니다.'));
+  sections.push(el('section', { class: 'settings-group' },
+    el('h3', {}, '이 기기의 독서 정보'),
+    el('p', { class: 'small muted' }, '도구를 숨겼을 때 표시합니다. 남은 분량은 회차 기준이며 스크롤 보기에서는 화면 수로 추정합니다.'),
+    el('div', { class: 'settings-fields' }, personal.map(([key, label]) => {
+      const field = makeField([key, label]);
+      if ((key === 'awake' && !navigator.wakeLock) || (key === 'battery' && !navigator.getBattery)) {
+        field.querySelector('select').disabled = true;
+        field.append(el('small', { class: 'muted' }, '이 브라우저에서 지원하지 않음'));
+      }
+      return field;
+    }))));
   const scrollArea = el('div', { class: 'settings-scroll' }, sections);
   const form = el('form', { class: 'settings-form' },
     el('header', {}, title),
@@ -212,8 +261,9 @@ export function settingsDialog(background, initial, username, onChange, opener, 
     return el('div', { class: 'field' }, heading, select);
   }
 
-  function fill(values, deviceMode, deviceMotion) {
+  function fill(values, deviceMode, deviceMotion, options = readerOptions(username)) {
     for (const [key, control] of controls) {
+      if (deviceKeys.has(key) && !['device', 'motion'].includes(key)) { control.write(Boolean(options[key])); continue; }
       control.write(key === 'device' ? deviceMode : key === 'motion' ? deviceMotion : values[key] ?? defaults[key]);
     }
   }
@@ -239,24 +289,33 @@ export function settingsDialog(background, initial, username, onChange, opener, 
     onClose();
   }
 
-  fill(state.settings, device, motion);
+  fill(localAppearance(state.settings, username, profile.value), device, motion);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (saving) return;
     saving = save.disabled = restore.disabled = enable.disabled = true;
     showToast('저장하는 중입니다.', { host: panel });
-    const values = {};
+    const values = { ...state.settings };
+    const selected = profile.value;
+    const overrides = {};
+    const local = {};
     for (const [key, control] of controls) {
-      if (key === 'device' || key === 'motion') continue;
-      values[key] = control.read();
+      if (deviceKeys.has(key)) local[key] = control.read();
+      else if (selected !== 'common' && appearance.includes(key)) overrides[key] = control.read();
+      else values[key] = control.read();
     }
     const request = new AbortController();
     const timeout = setTimeout(() => request.abort(), 8000);
     try {
-      state = await api('/settings', { method: 'PUT', body: { settings: values, expected_revision: state.revision },
-        signal: request.signal });
-      device = controls.get('device').read();
-      motion = controls.get('motion').read();
+      if (JSON.stringify(values) !== JSON.stringify(state.settings)) {
+        state = await api('/settings', { method: 'PUT', body: { settings: values, expected_revision: state.revision },
+          signal: request.signal });
+      }
+      device = local.device;
+      motion = local.motion;
+      for (const [key] of personal) setDeviceSetting(key, username, local[key] ? 'on' : null);
+      setDeviceSetting('profile', username, selected);
+      if (selected !== 'common') setDeviceSetting('profile-' + selected, username, JSON.stringify(overrides));
       setDeviceSetting('mode', username, device === 'default' ? null : device);
       setDeviceSetting('motion', username, motion === 'system' ? null : motion);
       close();
@@ -268,7 +327,7 @@ export function settingsDialog(background, initial, username, onChange, opener, 
       if (closed) return;
       if (error.message === 'settings_conflict') {
         state = error.data;
-        fill(state.settings, device, motion);
+        fill(localAppearance(state.settings, username, profile.value), device, motion);
         showToast('다른 기기에서 설정을 변경했습니다. 최신 값을 불러왔습니다.', { host: panel });
       } else showToast(error.name === 'AbortError' ? '저장 응답이 지연되고 있습니다. 다시 시도해 주세요.'
         : errorText(error), { error: true, host: panel });

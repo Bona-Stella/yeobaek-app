@@ -150,6 +150,7 @@ export class ProgressWriter {
   }
 
   flush(keepalive = false) {
+    if (this.awaitingChoice) return Promise.resolve();
     if (this.saving) return this.saving;
     if (this.invalidated || !this.pending.size || this.closed || !navigator.onLine ||
         Date.now() < this.retryAt) return Promise.resolve();
@@ -243,6 +244,7 @@ export class ProgressWriter {
             // Keep the remote anchor and this tab's current visual position.
             // A subsequent reading action can start from the new revision.
             this.pending.clear();
+            if (attempt?.expected_novel_revision < current.novel_revision) this.onConflict?.(current);
             return;
           }
           this.requeue(id, entry);

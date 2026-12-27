@@ -3,6 +3,7 @@ import re
 import sqlite3
 import time
 import unicodedata
+import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
@@ -32,24 +33,45 @@ def found(row, code):
     return row
 
 
+MANUAL_READING_STATE = False
+
+
 def novel_payload(row):
     value = dict(row)
     value.update(json.loads(value.pop("metadata")))
     value["cover"] = bool(value["cover"])
+    value["favorite"] = bool(value["favorite"])
+    value["hidden"] = bool(value["hidden"])
+    value["manual_enabled"] = MANUAL_READING_STATE
+    value.pop("added", None)
     resume_path = value.pop("resume_path")
     value["resume_filename"] = resume_path.rsplit("/", 1)[-1] if resume_path is not None else None
     return value
 
 
-NOVEL_COLUMNS = """
-    n.id,n.title,n.metadata,n.cover,
+MANUAL_STATUS = "s.status" if MANUAL_READING_STATE else "NULL"
+NOVEL_COLUMNS = f"""
+    n.id,n.title,n.metadata,n.cover,n.rowid added,
+    COALESCE(s.favorite,0) favorite,COALESCE(s.hidden,0) hidden,{MANUAL_STATUS} manual_state,
+    COALESCE({MANUAL_STATUS}, CASE
+      WHEN NOT EXISTS(SELECT 1 FROM chapters c WHERE c.novel_id=n.id AND c.available AND
+        NOT EXISTS(SELECT 1 FROM progress done WHERE done.user_id=?1 AND done.chapter_id=c.id
+          AND done.completed_at IS NOT NULL)) THEN 'finished'
+      WHEN r.chapter_id IS NOT NULL OR EXISTS(SELECT 1 FROM chapters c JOIN progress seen ON seen.chapter_id=c.id
+        WHERE c.novel_id=n.id AND seen.user_id=?1) THEN 'reading'
+      ELSE 'unread' END) reading_state,
+    (SELECT COALESCE(SUM(CASE WHEN pr.completed_at IS NOT NULL THEN 100.0
+      ELSE COALESCE(pr.progress_pct,0) END),0) / MAX(COUNT(*),1) FROM chapters c
+      LEFT JOIN progress pr ON pr.chapter_id=c.id AND pr.user_id=?1
+      WHERE c.novel_id=n.id AND c.available) work_pct,
     (SELECT COUNT(*) FROM chapters c WHERE c.novel_id=n.id AND c.available) chapter_count,
     r.chapter_id resume_chapter_id,COALESCE(r.revision,0) revision,r.updated_at,
     rc.title resume_title,rc.position resume_position,rc.path resume_path,
     rc.available resume_available,p.progress_pct,p.completed_at
 """
 NOVEL_JOINS = """
-    LEFT JOIN resume r ON r.novel_id=n.id AND r.user_id=?
+    LEFT JOIN shelf_state s ON s.novel_id=n.id AND s.user_id=?1
+    LEFT JOIN resume r ON r.novel_id=n.id AND r.user_id=?1
     LEFT JOIN chapters rc ON rc.id=r.chapter_id
     LEFT JOIN progress p ON p.chapter_id=r.chapter_id AND p.user_id=r.user_id
 """
@@ -69,15 +91,26 @@ def novels(
     offset: Offset = 0,
     limit: Limit = 100,
     recent: bool = False,
+    include_shelf: bool = False,
+    reading: Literal["all", "reading", "unread", "paused", "finished"] = "all",
+    sort: Literal["title", "recent", "added"] = "title",
+    favorites: bool = False,
     q: Annotated[str, Query(max_length=160)] = "",
     category: Annotated[str, Query(max_length=32)] = "",
 ):
     db = request.app.state.db
-    order = "r.updated_at DESC,n.id" if recent else "n.title COLLATE NOCASE,n.id"
+    order = {"title": "title COLLATE NOCASE,id", "recent": "updated_at DESC,id", "added": "added DESC"}[sort]
+    order = "updated_at DESC,id" if recent else "favorite DESC," + order
+    selection = []
+    if favorites:
+        selection.append("favorite=1")
+    if reading != "all":
+        selection.append("reading_state=?")
+    where = "WHERE " + " AND ".join(selection) if selection else ""
     filters = ["n.available"]
     params = [user["id"]]
     if recent:
-        filters.append("r.updated_at IS NOT NULL")
+        filters.append("r.updated_at IS NOT NULL AND COALESCE(s.hidden,0)=0")
     if category:
         filters.append(f"{CATEGORY_SQL}=?")
         params.append(unicodedata.normalize("NFKC", category).strip())
@@ -88,30 +121,49 @@ def novels(
         )
         params.extend((query, query))
     active = " AND ".join(filters)
+    if reading != "all":
+        params.append(reading)
     with db.read() as conn:
+        if include_shelf:
+            conn.execute("BEGIN")
         conn.create_function("reader_search", 1, search_text, deterministic=True)
         rows = conn.execute(
-            f"SELECT {NOVEL_COLUMNS} FROM novels n {NOVEL_JOINS} WHERE {active} "
+            f"SELECT * FROM (SELECT {NOVEL_COLUMNS} FROM novels n {NOVEL_JOINS} WHERE {active}) {where} "
             f"ORDER BY {order} LIMIT ? OFFSET ?",
             (*params, limit + 1, offset),
         ).fetchall()
+        result = {
+            "items": [novel_payload(row) for row in rows[:limit]],
+            "next_offset": offset + limit if len(rows) > limit else None,
+        }
+        if include_shelf:
+            latest = conn.execute(
+                "SELECT id,status,warnings FROM scans ORDER BY finished_at DESC,rowid DESC LIMIT 1"
+            ).fetchone()
+            result["shelf"] = category_summary(conn) | {
+                "manual_enabled": MANUAL_READING_STATE,
+                "revision": json.loads(latest["warnings"]).get("revision", latest["id"])
+                if latest and latest["status"] == "ok"
+                else None
+            }
+        return result
+
+
+def category_summary(conn):
+    rows = conn.execute(
+        f"SELECT {CATEGORY_SQL} AS category, COUNT(*) AS total FROM novels n "
+        "WHERE n.available GROUP BY 1 ORDER BY 1"
+    ).fetchall()
     return {
-        "items": [novel_payload(row) for row in rows[:limit]],
-        "next_offset": offset + limit if len(rows) > limit else None,
+        "items": [row["category"] for row in rows if row["category"] is not None],
+        "total": sum(row["total"] for row in rows),
     }
 
 
 @router.get("/novels/categories")
 def novel_categories(request: Request, _user: ReadUser):
     with request.app.state.db.read() as conn:
-        rows = conn.execute(
-            f"SELECT {CATEGORY_SQL} AS category, COUNT(*) AS total FROM novels n "
-            "WHERE n.available GROUP BY 1 ORDER BY 1"
-        ).fetchall()
-        return {
-            "items": [row["category"] for row in rows if row["category"] is not None],
-            "total": sum(row["total"] for row in rows),
-        }
+        return category_summary(conn)
 
 
 @router.get("/novels/{novel_id}")
@@ -119,12 +171,98 @@ def novel(novel_id: Id, request: Request, user: ReadUser):
     with request.app.state.db.read() as conn:
         row = conn.execute(
             f"SELECT {NOVEL_COLUMNS}, EXISTS(SELECT 1 FROM chapters c "
-            "JOIN progress saved ON saved.chapter_id=c.id AND saved.user_id=? "
+            "JOIN progress saved ON saved.chapter_id=c.id AND saved.user_id=?1 "
             "WHERE c.novel_id=n.id) AS has_progress "
             f"FROM novels n {NOVEL_JOINS} WHERE n.id=? AND n.available",
-            (user["id"], user["id"], novel_id),
+            (user["id"], novel_id),
         ).fetchone()
     return novel_payload(found(row, "novel_unavailable"))
+
+
+class ShelfChange(Strict):
+    favorite: bool | None = None
+    hidden: bool | None = None
+    status: Literal["auto", "paused", "finished"] | None = None
+
+
+@router.patch("/novels/{novel_id}/shelf", status_code=204)
+def change_shelf(novel_id: Id, body: ShelfChange, request: Request, user: WriteUser):
+    if not MANUAL_READING_STATE and body.status not in (None, "auto"):
+        raise Problem(422, "manual_status_disabled")
+    with request.app.state.db.write() as conn:
+        found(
+            conn.execute("SELECT id FROM novels WHERE id=? AND available", (novel_id,)).fetchone(),
+            "novel_unavailable",
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO shelf_state(user_id,novel_id) VALUES(?,?)", (user["id"], novel_id)
+        )
+        conn.execute(
+            "UPDATE shelf_state SET favorite=COALESCE(?,favorite),hidden=COALESCE(?,hidden),"
+            "status=NULLIF(COALESCE(?,status),'auto') WHERE user_id=? AND novel_id=?",
+            (body.favorite, body.hidden, body.status, user["id"], novel_id),
+        )
+    return Response(status_code=204)
+
+
+@router.get("/novels/{novel_id}/jump")
+def jump_chapter(
+    novel_id: Id, request: Request, _user: ReadUser, episode: Annotated[int, Query(ge=1, le=2**31)]
+):
+    with request.app.state.db.read() as conn:
+        row = conn.execute(
+            "SELECT c.id FROM chapters c JOIN novels n ON n.id=c.novel_id "
+            "WHERE n.id=? AND c.position=? AND c.available AND n.available",
+            (novel_id, episode - 1),
+        ).fetchone()
+    return dict(found(row, "chapter_unavailable"))
+
+
+@router.get("/novels/{novel_id}/bookmarks")
+def bookmarks(novel_id: Id, request: Request, user: ReadUser):
+    with request.app.state.db.read() as conn:
+        rows = conn.execute(
+            "SELECT b.id,b.chapter_id,b.content_version,b.offset_utf16,b.progress_pct,c.position,c.available "
+            "FROM bookmarks b JOIN chapters c ON b.chapter_id=c.id "
+            "WHERE b.user_id=? AND c.novel_id=? ORDER BY c.position,b.offset_utf16",
+            (user["id"], novel_id),
+        )
+        return {"items": [dict(row) for row in rows]}
+
+
+class Bookmark(Strict):
+    content_version: str = Field(min_length=1, max_length=128)
+    offset_utf16: int = Field(ge=0, le=67108864)
+
+
+@router.post("/chapters/{chapter_id}/bookmarks", status_code=204)
+def add_bookmark(chapter_id: Id, body: Bookmark, request: Request, user: WriteUser):
+    info = get_chapter(request, chapter_id)
+    text = request.app.state.library.text(info["path"])
+    if text.version != body.content_version:
+        raise Problem(409, "content_changed")
+    text.anchor(body.offset_utf16)
+    with request.app.state.db.write() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO bookmarks VALUES(?,?,?,?,?,?,?)",
+            (
+                uuid.uuid4().hex,
+                user["id"],
+                chapter_id,
+                text.version,
+                body.offset_utf16,
+                body.offset_utf16 * 100 / max(1, text.length),
+                time.time(),
+            ),
+        )
+    return Response(status_code=204)
+
+
+@router.delete("/bookmarks/{bookmark_id}", status_code=204)
+def delete_bookmark(bookmark_id: Id, request: Request, user: WriteUser):
+    with request.app.state.db.write() as conn:
+        conn.execute("DELETE FROM bookmarks WHERE id=? AND user_id=?", (bookmark_id, user["id"]))
+    return Response(status_code=204)
 
 
 @router.delete("/novels/{novel_id}/reading-progress", status_code=204)
@@ -144,6 +282,9 @@ def reset_novel_reading(novel_id: Id, request: Request, user: WriteUser):
             "DELETE FROM progress WHERE user_id=? AND chapter_id IN (SELECT id FROM chapters WHERE novel_id=?)",
             (user_id, novel_id),
         )
+        conn.execute(
+            "UPDATE shelf_state SET status=NULL, hidden=0 WHERE user_id=? AND novel_id=?", (user_id, novel_id)
+        )
         conn.execute("DELETE FROM resume WHERE user_id=? AND novel_id=?", (user_id, novel_id))
     return Response(status_code=204)
 
@@ -155,6 +296,7 @@ def reset_all_reading(request: Request, user: WriteUser):
         conn.execute("UPDATE users SET reading_epoch=reading_epoch+1 WHERE id=?", (user_id,))
         conn.execute("DELETE FROM novel_reading_epochs WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM progress WHERE user_id=?", (user_id,))
+        conn.execute("UPDATE shelf_state SET status=NULL, hidden=0 WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM resume WHERE user_id=?", (user_id,))
     return Response(status_code=204)
 
@@ -202,10 +344,13 @@ def get_chapter(request, chapter_id):
         row = conn.execute(
             """
             SELECT c.id,c.novel_id,c.path,c.title,c.number,c.position,c.warning,n.title novel_title,
+              (SELECT COUNT(*) FROM chapters WHERE novel_id=c.novel_id AND available) chapter_count,
               (SELECT id FROM chapters WHERE novel_id=c.novel_id AND available AND position<c.position
                ORDER BY position DESC LIMIT 1) prev_id,
               (SELECT id FROM chapters WHERE novel_id=c.novel_id AND available AND position>c.position
-               ORDER BY position LIMIT 1) next_id
+               ORDER BY position LIMIT 1) next_id,
+              (SELECT size FROM chapters WHERE novel_id=c.novel_id AND available AND position>c.position
+               ORDER BY position LIMIT 1) next_size
             FROM chapters c JOIN novels n ON n.id=c.novel_id
             WHERE c.id=? AND c.available AND n.available
             """,
@@ -217,9 +362,16 @@ def get_chapter(request, chapter_id):
 @router.get("/chapters/{chapter_id}")
 def chapter(chapter_id: Id, request: Request, _user: ReadUser):
     info = get_chapter(request, chapter_id)
+    return chapter_payload(info, request.app.state.library.text(info["path"]))
+
+
+def chapter_payload(info, text):
     path = info.pop("path")
-    text = request.app.state.library.text(path)
-    return info | {"filename": path.rsplit("/", 1)[-1], "content_version": text.version, "length": text.length}
+    return info | {
+        "filename": path.rsplit("/", 1)[-1],
+        "content_version": text.version,
+        "length": text.length,
+    }
 
 
 @router.get("/chapters/{chapter_id}/content")
@@ -229,10 +381,14 @@ def content(
     _user: ReadUser,
     start: Annotated[int, Query(ge=0, le=67108864)] = 0,
     limit: Annotated[int, Query(ge=1, le=1048576)] = 262144,
+    include_chapter: bool = False,
 ):
     info = get_chapter(request, chapter_id)
     text = request.app.state.library.text(info["path"])
-    return text.chunk(start, min(request.app.state.config.max_chunk, limit))
+    chunk = text.chunk(start, min(request.app.state.config.max_chunk, limit))
+    if include_chapter:
+        chunk["chapter"] = chapter_payload(info, text)
+    return chunk
 
 
 class ReadingWrite(Strict):
@@ -372,7 +528,7 @@ class ReaderSettings(Strict):
     letter_spacing: float = Field(default=0.3, ge=-0.5, le=3, allow_inf_nan=False)
     padding: int | None = Field(default=None, ge=8, le=64)
     vertical_padding: int | None = Field(default=None, ge=0, le=64)
-    theme: Literal["dark", "light"] = "dark"
+    theme: Literal["dark", "light", "black"] = "dark"
     mode: Literal["auto", "scroll", "single", "double"] = "auto"
     animation: bool = True
     turn_effect: Literal["flip", "curl"] = "flip"

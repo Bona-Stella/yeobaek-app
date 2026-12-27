@@ -7,8 +7,7 @@ const queuedCovers = new Map();
 const coverObserver = new IntersectionObserver(entries => {
   for (const { target, isIntersecting } of entries) {
     if (!isIntersecting) continue;
-    const load = queuedCovers.get(target);
-    if (load) load();
+    queuedCovers.get(target)?.load();
   }
 }, { rootMargin: '200px' });
 let generation = 0;
@@ -30,52 +29,64 @@ export async function showView(paths, render, { signal, after } = {}) {
   const key = paths.join('\n');
   const cached = views.get(key);
   const started = generation;
-  if (cached && !signal?.aborted) render(...cached.data);
+  if (signal?.aborted) return;
   const request = {};
   viewRequests.set(key, request);
   let data;
   try {
     if (after) await after;
+    if (signal?.aborted || started !== generation) return;
     data = await Promise.all(paths.map(path => api(path, { signal })));
   } catch (error) {
     if (signal?.aborted || started !== generation || viewRequests.get(key) !== request) return;
     if ([401, 403, 404].includes(error.status)) views.delete(key);
     if (!cached || [401, 403, 404].includes(error.status)) throw error;
+    data = cached;
   } finally {
     if (viewRequests.get(key) !== request) data = null;
     else viewRequests.delete(key);
   }
   if (!data || signal?.aborted || started !== generation) return;
-  const serialized = JSON.stringify(data);
-  remember(views, key, serialized === cached?.serialized ? cached : { data, serialized }, 70);
-  if (serialized !== cached?.serialized) render(...data);
+  // Only use the last snapshot on failure. Never paint it before a successful response.
+  remember(views, key, data, 70);
+  await render(...data);
 }
 
-export function useCover(path, image, signal) {
-  const cached = covers.get(path);
-  if (cached?.url) image.src = cached.url;
-  if (cached && Date.now() < cached.expires) return;
+export function releaseCover(card) {
+  queuedCovers.get(card.querySelector('.cover img'))?.stop();
+}
+
+export function useCover(path, image, signal, eager) {
+  async function load() {
+    const url = await coverUrl(path);
+    if (signal.aborted) return;
+    if (url) {
+      image.src = url;
+      try {
+        await image.decode();
+        return;
+      } catch { /* Fall back to the title for invalid image data. */ }
+    }
+    if (!signal.aborted) image.remove();
+  }
+  if (eager || covers.get(path)?.expires > Date.now()) return load();
+
   function stop() {
     queuedCovers.delete(image);
     coverObserver.unobserve(image);
     signal.removeEventListener('abort', stop);
   }
-  queuedCovers.set(image, () => {
-    stop();
-    loadCover(path, image, signal);
-  });
+  queuedCovers.set(image, { stop, load() { stop(); load(); } });
   signal.addEventListener('abort', stop, { once: true });
   coverObserver.observe(image);
 }
 
-function loadCover(path, image, signal) {
+function coverUrl(path) {
   const cached = covers.get(path);
-  if (cached && Date.now() < cached.expires) {
-    if (cached.url) image.src = cached.url;
-    return;
-  }
+  if (cached && Date.now() < cached.expires) return cached.url;
+  if (cached?.pending) return cached.pending;
   const started = generation;
-  const pending = cached?.pending ?? fetch(path, { cache: 'no-store', credentials: 'same-origin' })
+  const pending = fetch(path, { cache: 'no-store', credentials: 'same-origin' })
     .then(response => {
       if (!response.ok) throw new Error('cover_unavailable');
       return response.blob();
@@ -84,15 +95,14 @@ function loadCover(path, image, signal) {
       reader.onload = () => resolve(reader.result);
       reader.onerror = reject;
       reader.readAsDataURL(blob);
-    }));
-  remember(covers, path, { url: cached?.url, pending }, 32);
-  pending.then(url => {
-    if (started !== generation) return;
-    remember(covers, path, { url, expires: Date.now() + 60000 }, 32);
-    if (!signal.aborted && image.getAttribute('src') !== url) image.src = url;
-  }, () => {
-    if (started !== generation) return;
-    remember(covers, path, { expires: Date.now() + 10000 }, 32);
-    if (!signal.aborted) image.removeAttribute('src');
-  });
+    })).then(url => {
+      if (started !== generation) return;
+      remember(covers, path, { url, expires: Date.now() + 60000 }, 32);
+      return url;
+    }, () => {
+      if (started !== generation) return;
+      remember(covers, path, { expires: Date.now() + 10000 }, 32);
+    });
+  remember(covers, path, { pending }, 32);
+  return pending;
 }
