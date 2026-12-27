@@ -1072,7 +1072,7 @@ def test_search_preserves_composition_focus_and_existing_cards(server):
         page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         enroll_browser(page, origin)
         search = page.get_by_role("searchbox", name="작품 검색")
-        old_card = page.get_by_role("link", name="달빛 도서관 14화", exact=True)
+        old_card = page.locator(".works").get_by_role("link", name="달빛 도서관 14화", exact=True)
         old_card.evaluate("card => { window.oldCard = card; }")
         search.evaluate("input => { window.originalSearch = input; }")
         requests = []
@@ -1384,12 +1384,12 @@ def test_shelf_management_on_phone(server):
         expect(page.locator(".book-info .favorite")).to_have_attribute("aria-pressed", "true")
         page.locator(".book-info .favorite").tap()
         expect(page.locator(".book-info .favorite")).to_have_attribute("aria-pressed", "false")
-        hide = page.get_by_role("button", name="홈 이어 읽기에서 숨기기")
+        hide = page.get_by_role("button", name="이어 읽기 숨기기")
         expect(hide).to_be_hidden()
         page.locator(".topbar-toggle").tap()
         hide.tap()
         page.locator(".topbar-toggle").tap()
-        expect(page.get_by_role("button", name="홈 이어 읽기에 표시")).to_be_visible()
+        expect(page.get_by_role("button", name="이어 읽기 표시")).to_be_visible()
         page.get_by_role("link", name="YEOBAEK 서재").tap()
         expect(first).to_contain_text("달빛 도서관")
         page.get_by_role("button", name="필터 · 정렬").tap()
@@ -1427,7 +1427,7 @@ def test_reader_back_follows_book_hierarchy(server, width):
             assert title.evaluate("el => el.scrollWidth > el.clientWidth && el.scrollHeight <= el.clientHeight")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         else:
-            expect(page.get_by_role("button", name="홈 이어 읽기에서 숨기기")).to_be_visible()
+            expect(page.get_by_role("button", name="이어 읽기 숨기기")).to_be_visible()
         page.go_back()
         expect(page.locator(".shelf")).to_be_visible()
         page.locator(".recent a").first.click()
@@ -1487,4 +1487,142 @@ def test_shelf_filter_keyboard_and_reset(server):
         page.keyboard.press("Escape")
         expect(dialog).to_be_hidden()
         expect(trigger).to_be_focused()
+        browser.close()
+
+
+@pytest.mark.parametrize("engine,width", [("chromium", 1280), ("webkit", 360)])
+def test_live_book_search_and_chapter_jump(server, engine, width):
+    origin, config = server
+    book = config.library / "장편"
+    book.mkdir()
+    (book / "metadata.json").write_text('{"author":"새벽별"}', encoding="utf-8")
+    Image.new("RGB", (12, 16), "#c89243").save(book / "cover.png")
+    (book / "프롤로그.txt").write_text("시작", encoding="utf-8")
+    for number in range(1, 521):
+        (book / f"{number}화.txt").write_text("본문", encoding="utf-8")
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page(has_touch=width < 600, is_mobile=width < 600)
+        enroll_browser(page, origin)
+        page.get_by_role("button", name="작품 스캔", exact=True).click()
+        expect(page.locator(".shelf-count")).to_have_text("전체 작품 3개")
+        page.set_viewport_size({"width": width, "height": 740})
+        page.locator(".work").filter(has_text="달빛").click()
+        expect(page.locator(".book-summary")).to_be_visible()
+        search = page.get_by_role("searchbox")
+        search.fill("없는 책")
+        results = page.locator(".search-results")
+        expect(results).to_have_text("검색 결과가 없습니다.")
+        search.fill("새벽")
+        expect(results.locator("img")).to_have_attribute("src", re.compile("^data:image"))
+        expect(results).to_contain_text("새벽별 · 521화")
+        if width < 600:
+            results.locator("a").tap()
+        else:
+            search.press("ArrowDown")
+            page.keyboard.press("Enter")
+        links = page.locator(".chapter-list a")
+        expect(links.first).to_have_text("프롤로그")
+        page.get_by_label("회차 번호").fill("500")
+        page.get_by_role("button", name="이동", exact=True).click()
+        expect(page.locator(".chapter-target")).to_be_in_viewport()
+        expect(page.locator(".chapter-target")).to_have_text(re.compile("^500화"))
+        expect(page.get_by_label("목록 구간")).to_have_value("500")
+        page.get_by_label("회차 정렬").select_option("desc")
+        expect(links.first).to_have_text("520화")
+        page.get_by_label("목록 구간").select_option("400")
+        expect(links.first).to_have_text("120화")
+        links.first.click()
+        expect(page.locator(".reader-label")).to_have_text("장편 · 120화")
+        page.go_back()
+        expect(links.first).to_have_text("120화")
+        expect(page.get_by_label("회차 정렬")).to_have_value("desc")
+        page.get_by_label("회차 번호").fill("521")
+        page.get_by_label("회차 번호").press("Enter")
+        expect(page.locator("#app-status")).to_have_text("521화를 찾을 수 없습니다.")
+        expect(links.first).to_have_text("120화")
+        page.get_by_label("회차 번호").fill("500")
+        page.get_by_label("회차 번호").press("Enter")
+        expect(page.locator(".chapter-target a")).to_have_text("500화")
+        expect(page.get_by_label("목록 구간")).to_have_value("0")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        browser.close()
+
+
+@pytest.mark.parametrize("engine,width", [("chromium", 1180), ("webkit", 390)])
+def test_suggestions_keep_composition_and_caret(server, engine, width):
+    origin, _ = server
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 600)
+        enroll_browser(page, origin)
+        page.locator(".work").filter(has_text="한 줄").click()
+        expect(page.locator(".book-summary")).to_be_visible()
+        search = page.get_by_role("searchbox")
+        results = page.locator(".search-results")
+        search.fill("달")
+        expect(results).to_contain_text("달빛 도서관")
+        box = search.bounding_box()
+        pending = []
+        page.route(re.compile(r"/api/v1/novels\?q="), lambda route: pending.append(route))
+        search.dispatch_event("compositionstart")
+        search.evaluate("""input => {
+            input.value = '달ㅂ';
+            input.dispatchEvent(new InputEvent('input', {bubbles:true, isComposing:true}));
+        }""")
+        page.wait_for_timeout(350)
+        assert not pending
+        expect(results).to_be_visible()
+        search.evaluate("""input => {
+            input.value = '달빛 도서관';
+            input.setSelectionRange(2, 2);
+        }""")
+        with page.expect_request("**/novels?q=*"):
+            search.dispatch_event("compositionend")
+        expect(results).to_be_visible()
+        assert len(pending) == 1
+        pending.pop().continue_()
+        expect(results).not_to_have_attribute("aria-busy", "true")
+        expect(search).to_be_focused()
+        assert search.bounding_box() == box
+        assert search.evaluate("el => [el.selectionStart, el.selectionEnd]") == [2, 2]
+        search.press("Backspace")
+        assert results.is_visible()
+        search.press("Escape")
+        expect(results).to_be_hidden()
+        browser.close()
+
+
+@pytest.mark.parametrize("engine,width", [("chromium", 1180), ("webkit", 390)])
+def test_shared_search_clear(server, engine, width):
+    origin, _ = server
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, is_mobile=width < 600,
+                                has_touch=width < 600)
+        enroll_browser(page, origin)
+        search = page.get_by_role("searchbox")
+        clear = page.get_by_role("button", name="검색어 지우기")
+        results = page.locator(".search-results")
+        for screen in ("home", "book", "settings"):
+            if screen == "book":
+                page.locator(".work").filter(has_text="한 줄").click()
+                expect(page.locator(".book-summary")).to_be_visible()
+            elif screen == "settings":
+                page.goto(origin + "/settings")
+            expect(clear).to_be_hidden()
+            search.fill("달빛")
+            expect(clear).to_be_visible()
+            expect(results).to_contain_text("달빛 도서관")
+            if width < 600:
+                clear.tap()
+            else:
+                clear.click()
+            expect(search).to_have_value("")
+            expect(search).to_be_focused()
+            expect(clear).to_be_hidden()
+            expect(results).to_be_hidden()
+            if screen == "home":
+                expect(page.locator(".work")).to_have_count(2)
+                assert "q=" not in page.url
         browser.close()

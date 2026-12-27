@@ -1,6 +1,8 @@
 import { el } from './api.js';
 
 const paths = {
+  clear: 'M6 6l12 12M18 6 6 18',
+  book: 'M19 17H7a2 2 0 0 0 0 4h12V3H7a2 2 0 0 0-2 2v14M9 3v14M13 7h3',
   filters: 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
   title: 'M3 6h11M3 12h8M3 18h5M18 5v14m-3-3 3 3 3-3',
   recent: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',

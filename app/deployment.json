@@ -1,7 +1,7 @@
 {
   "contract_version": 1,
   "application": "yeobaek",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "database_layout": "split",
   "auth": {"schema": 1, "readable_schemas": [1], "migratable_from": [1], "reset_allowed": false},
   "reader": {"schema": 4, "readable_schemas": [4], "migratable_from": [4], "reset_supported": true},

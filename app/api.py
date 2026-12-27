@@ -170,7 +170,8 @@ def novel_categories(request: Request, _user: ReadUser):
 def novel(novel_id: Id, request: Request, user: ReadUser):
     with request.app.state.db.read() as conn:
         row = conn.execute(
-            f"SELECT {NOVEL_COLUMNS}, EXISTS(SELECT 1 FROM chapters c "
+            f"SELECT {NOVEL_COLUMNS}, (SELECT id FROM chapters WHERE novel_id=n.id AND available "
+            "ORDER BY position LIMIT 1) AS first_chapter_id, EXISTS(SELECT 1 FROM chapters c "
             "JOIN progress saved ON saved.chapter_id=c.id AND saved.user_id=?1 "
             "WHERE c.novel_id=n.id) AS has_progress "
             f"FROM novels n {NOVEL_JOINS} WHERE n.id=? AND n.available",
@@ -305,30 +306,57 @@ def reset_all_reading(request: Request, user: WriteUser):
 
 
 @router.get("/novels/{novel_id}/chapters")
-def chapters(novel_id: Id, request: Request, user: ReadUser, offset: Offset = 0, limit: Limit = 100):
+def chapters(
+    novel_id: Id,
+    request: Request,
+    user: ReadUser,
+    offset: Offset = 0,
+    limit: Limit = 100,
+    sort: Literal["asc", "desc"] = "asc",
+    number: Annotated[int | None, Query(ge=0, le=999_999_999)] = None,
+):
+    order = "c.position DESC,c.available DESC,c.id" if sort == "desc" else "c.position,c.available DESC,c.id"
+    visible = """
+        FROM chapters c LEFT JOIN progress p ON p.chapter_id=c.id AND p.user_id=?
+        WHERE c.novel_id=? AND (c.available OR p.chapter_id IS NOT NULL)
+    """
+    params = (user["id"], novel_id)
+    target = None
     with request.app.state.db.read() as conn:
+        conn.execute("BEGIN")
         found(
             conn.execute("SELECT id FROM novels WHERE id=? AND available", (novel_id,)).fetchone(),
             "novel_unavailable",
         )
+        total = conn.execute("SELECT COUNT(*) " + visible, params).fetchone()[0]
+        if number is not None:
+            target = conn.execute(
+                f"SELECT id,idx FROM (SELECT c.id,c.number,c.available, "
+                f"ROW_NUMBER() OVER (ORDER BY {order})-1 AS idx {visible}) "
+                "WHERE number=? AND available ORDER BY idx LIMIT 1",
+                (*params, number),
+            ).fetchone()
+            if target:
+                offset = target["idx"] // limit * limit
         rows = conn.execute(
-            """
+            f"""
             SELECT c.id,c.title,c.path,c.number,c.position,c.available,c.warning,
                 p.progress_pct,p.completed_at,p.updated_at
-            FROM chapters c LEFT JOIN progress p ON p.chapter_id=c.id AND p.user_id=?
-            WHERE c.novel_id=? AND (c.available OR p.chapter_id IS NOT NULL)
-            ORDER BY c.position,c.available DESC,c.id LIMIT ? OFFSET ?
+            {visible} ORDER BY {order} LIMIT ? OFFSET ?
             """,
-            (user["id"], novel_id, limit + 1, offset),
+            (*params, limit, offset),
         ).fetchall()
     items = []
-    for row in rows[:limit]:
+    for row in rows:
         item = dict(row)
         item["filename"] = item.pop("path").rsplit("/", 1)[-1]
         items.append(item)
     return {
         "items": items,
-        "next_offset": offset + limit if len(rows) > limit else None,
+        "total": total,
+        "offset": offset,
+        "target_id": target["id"] if target else None,
+        "next_offset": offset + limit if offset + limit < total else None,
     }
 
 

@@ -125,7 +125,8 @@ export class Reader {
   }
 
   reveal(position = null) {
-    if (position) this.setPosition(position, false);
+    // Back navigation can start while the scroll layout is still restoring.
+    if (position) this.setPosition(position, this.active && this.active.id !== position.model.id);
     if (this.activate) {
       this.activate(this);
       if (position) this.prefetchNext();

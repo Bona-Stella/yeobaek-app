@@ -6,6 +6,8 @@ HTML 진입점은 `/`, `/novels/{id}`, `/read/{id}`, `/settings`, `/login`입니
 
 목록은 `{items, next_offset}`를 사용합니다. 작품 검색의 `q`는 제목과 작가에 적용되고 `category`와 함께 사용할 수 있습니다. `GET /novels/categories`는 현재 열람 가능한 작품에 지정된 분류를 `items`로, 미분류 작품까지 합친 전체 작품 수를 `total`로 반환합니다. 작품 목록의 `recent=true`는 본인의 이어 읽기를 가장 최근에 저장된 순서로 반환합니다. `updated_at`은 Unix 초이며 소수점 이하를 포함할 수 있습니다. 회차 목록과 회차 상세는 `filename`에 확장자를 포함한 파일명을 반환합니다. 작품 응답은 이어 읽을 회차의 파일명을 `resume_filename`에 반환합니다. 이어 읽기 기록이 없으면 이 값은 `null`입니다. 회차 목록에는 해당 사용자 읽기 기록이 남은 제거 회차가 `available: 0`으로 포함될 수 있습니다. 표지, CSS, 글꼴은 각각 인증된 리소스 URL로 접근합니다.
 
+`GET /novels/{id}/chapters`는 `sort=asc`(기본) 또는 `sort=desc`로 정렬합니다. `number`를 지정하면 파일에서 인식한 번호가 일치하는 첫 번째 열람 가능 회차가 포함된 구간을 반환합니다. 응답에는 전체 목록 길이 `total`, 구간 시작 위치 `offset`, 대상 회차 `target_id`가 포함됩니다. 대상이 없으면 `target_id`는 `null`입니다. 작품 상세의 `first_chapter_id`는 정렬과 무관하게 첫 번째 열람 가능 회차를 가리킵니다.
+
 서재에서 `GET /novels?include_shelf=true`를 요청하면 `shelf`에 전체 분류 목록(`items`), 전체 작품 수(`total`), 최근 스캔의 변경 식별자(`revision`)가 함께 반환됩니다. 검색 조건은 작품 목록에만 적용합니다. 최근 스캔이 없거나 실패했으면 `revision`은 `null`입니다.
 
 `GET /chapters/{id}/content?include_chapter=true`는 본문과 같은 버전의 회차 상세 정보를 `chapter`에 함께 반환합니다. 뷰어는 첫 번째 본문 요청에서만 이 옵션을 사용합니다. 두 옵션 모두 생략하면 기존 응답 형식을 유지합니다.

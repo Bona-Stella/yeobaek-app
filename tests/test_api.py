@@ -592,6 +592,16 @@ def test_index_two_thousand(config):
         print(f"100 chapter authenticated listing: {(time.perf_counter() - start) * 1000:.1f} ms")
         assert [row["number"] for row in listing["items"][:12]] == [*range(1, 11), 10, 11]
         assert listing["next_offset"] == 100
+        path = f"/api/v1/novels/{novel['id']}/chapters"
+        latest = admin.get(path + "?sort=desc&number=8002").json()
+        assert latest["total"] == 2002 and latest["offset"] == 0
+        assert latest["items"][0]["id"] == latest["target_id"]
+        jumped = admin.get(path + "?number=500").json()
+        assert jumped["offset"] == 500  # Duplicate 10 shifts the page boundary.
+        assert jumped["items"][0]["number"] == 500
+        assert jumped["items"][0]["id"] == jumped["target_id"]
+        assert admin.get(path + "?number=8001").json()["target_id"] is None
+        assert admin.get(path + "?sort=invalid").status_code == 422
 
 
 def test_categories_search_and_cover_selection(config):

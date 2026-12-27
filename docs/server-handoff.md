@@ -1,4 +1,4 @@
-# YEOBAEK 0.3.1 서버 인수 문서
+# YEOBAEK 0.4.0 서버 인수 문서
 
 ## 적용 범위
 
@@ -8,13 +8,13 @@
 | --- | --- | --- | --- |
 | 001dc78 | 통합 2 | split-legacy | 기존 이미지와 전환 직전 통합 2 및 키 |
 | 0.3.0 (929b70c) | 통합 3 | split-legacy | 기존 이미지와 전환 직전 통합 3 및 키 |
-| 0.3.1 | 인증 1, 서비스 4 | 두 DB를 독립적으로 검증·이전 | 두 DB를 모두 읽을 수 있는 이미지에 한해 이미지 단독 복귀 |
+| 0.3.1 · 0.4.0 | 인증 1, 서비스 4 | 두 DB를 독립적으로 검증·이전 | 두 DB를 모두 읽을 수 있는 이미지에 한해 이미지 단독 복귀 |
 
 서비스 버전 4는 구버전의 통합 DB 2·3과 구별한다. 파일명만으로 판정하지 않는다. SQLite application_id는 인증 0x59424155, 서비스 0x59425244, 기존 통합 DB 0이다. 인증·서비스의 user_version은 서로 독립적이다.
 
 ## 이미지와 경로
 
-- 고정 계약 파일은 `/app/deployment.json`이다. [전체 JSON 원본](../app/deployment.json)을 이미지에 복사한다. contract_version 1, application yeobaek, version 0.3.1, database_layout split이다.
+- 고정 계약 파일은 `/app/deployment.json`이다. [전체 JSON 원본](../app/deployment.json)을 이미지에 복사한다. contract_version 1, application yeobaek, version 0.4.0, database_layout split이다.
 - auth의 schema는 1, readable_schemas와 migratable_from은 각각 [1], reset_allowed는 false다. reader는 4, [4], [4], reset_supported는 true다. legacy.split_supported는 true, supported_schemas는 [2, 3]이다. 같은 버전은 검증 후 그대로 유지한다. 최초 분리는 migrate 명령과 구분한다.
 - 작업 디렉터리는 `/srv/reader`다. 이미지 기본 UID/GID는 1000/1000이다. 실제 운영과 같은 비루트 계정으로 실행한다. 데이터 디렉터리는 소유자 전용 0700, DB와 키는 0600으로 유지한다.
 - 기본 DATA_PATH는 `/data`다. 운영 파일은 `/data/auth.sqlite3`, `/data/auth.key`, `/data/reader.sqlite3`다. LIBRARY_PATH는 `/novels`, CUSTOM_PATH는 `/custom`이며 두 원본은 읽기 전용으로 마운트한다.
