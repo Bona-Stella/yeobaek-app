@@ -1,5 +1,13 @@
 # 구현 및 검증 기록
 
+## 2026-12-29 · v0.4.0 운영 반영
+
+- [PR #8](https://github.com/Bona-Stella/yeobaek-app/pull/8)의 검색, 회차 탐색, 이어 읽기 변경을 [운영에 반영했습니다](docs/deployment.md#release-040).
+- 로컬 테스트 95개가 통과했습니다. 390px WebKit에서 다음 회차로 이동한 직후 뒤로 가는 테스트도 5회 추가 실행해 모두 통과했습니다.
+- GitHub Actions에서 테스트, 의존성 감사, Compose 스모크 테스트, AMD64 이미지 검사 및 게시가 성공했습니다.
+
+## 초기 구현 및 검증 기록
+
 2026-12-17, macOS 26.7.3 ARM64 호스트, Python 3.12, OrbStack Linux 컨테이너 Python 3.13 기준입니다. 한국어 합성 TXT와 임시 DB만 사용했습니다. 검증 명령은 [README](README.md#운영과-검증)와 아래 표에 있습니다.
 
 | 단계 | 구현 | 자동 검증 범위 |

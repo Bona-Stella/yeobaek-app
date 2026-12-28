@@ -2,7 +2,22 @@
 
 GitHub Actions와 GHCR 이미지 확인은 [CI 및 이미지 게시](image-publication.md)를 참고하세요. 아래 운영 명령은 서버 관리자가 직접 실행합니다.
 
-## 0.3.1 업데이트 전 확인
+<a id="release-040"></a>
+
+## 4차 운영 배포 · v0.4.0
+
+2026-12-29 02:59:01 KST에 운영 서버가 `APPLIED`를 반환했습니다. [이미지 게시](https://github.com/Bona-Stella/yeobaek-app/actions/runs/52177712633)와 [운영 배포](https://github.com/Bona-Stella/yeobaek-app/actions/runs/52352921600)에서 커밋과 이미지 digest가 일치합니다.
+
+| 항목 | 확인 결과 |
+| --- | --- |
+| 배포 소스 | [`968e02e1ca487a6ec504557f46d768fb566800f5`](https://github.com/Bona-Stella/yeobaek-app/commit/968e02e1ca487a6ec504557f46d768fb566800f5) |
+| 운영 이미지 | `ghcr.io/bona-stella/yeobaek-app@sha256:436332f381d88af84231054e6c7b2f8f0cf161d037593ef9040fb5e76152ec19` |
+| DB 호환성 | v0.3.1과 동일한 인증 스키마 1, 서비스 스키마 4. 추가 마이그레이션 없음 |
+| 운영 HTTPS | `GET /readyz`는 200과 `{"ok":true}`, 비로그인 `GET /api/v1/me`는 401 반환 |
+
+같은 버전의 태그가 다시 게시될 수 있으므로 4차 배포 이미지를 재확인할 때는 위 digest를 사용합니다.
+
+## 통합 DB에서 처음 전환하는 경우
 
 통합 DB 2와 3은 별도 작업 디렉터리로 직접 분리합니다. 웹 기동 중에는 마이그레이션하지 않습니다. [서버 인수 문서](server-handoff.md)의 검증과 전환 직전 복구본, 이미지와 데이터를 함께 복원하는 실행기 지원이 준비될 때까지 최초 전환을 보류합니다.
 
